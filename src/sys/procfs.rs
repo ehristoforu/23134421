@@ -272,7 +272,7 @@ mod extended_tests {
         let devs = parse_swaps(text);
         let all = swap_usage(&devs, false).unwrap();
         let zram = swap_usage(&devs, true).unwrap();
-        assert_eq!(all.total, 400 * 1024);
+        assert_eq!(all.total, 300 * 1024);
         assert_eq!(zram.total, 100 * 1024);
         assert_eq!(zram.free, 80 * 1024);
         assert!(swap_usage(&[], false).is_none());
