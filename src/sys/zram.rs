@@ -1,0 +1,286 @@
+use crate::config::{resolve_size, CompressionConfig};
+use crate::model::{CompressOptions, CompressionBackend, CompressionState};
+use crate::sys::procfs;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[derive(Debug, Clone, Default)]
+pub struct ZramDev {
+    pub name: String,
+    pub disksize: u64,
+    pub compressor: String,
+    pub mem_limit: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompressionRecord {
+    pub backend: String,
+    pub device: Option<String>,
+    pub unit: Option<String>,
+}
+
+fn read_raw(path: impl AsRef<Path>) -> Option<String> {
+    fs::read_to_string(path).ok().map(|v| v.trim().to_string())
+}
+
+pub fn zram_devices() -> Vec<ZramDev> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir("/sys/block") else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with("zram") {
+            continue;
+        }
+        let dev = ZramDev {
+            disksize: read_raw(entry.path().join("disksize"))
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0),
+            compressor: read_raw(entry.path().join("comp_algorithm")).unwrap_or_default(),
+            mem_limit: read_raw(entry.path().join("mem_limit"))
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0),
+            name,
+        };
+        out.push(dev);
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+pub fn zswap_enabled() -> bool {
+    read_raw("/sys/module/zswap/parameters/enabled")
+        .map(|v| v.eq_ignore_ascii_case("y") || v == "1")
+        .unwrap_or(false)
+}
+
+pub fn zswap_compressor() -> String {
+    read_raw("/sys/module/zswap/parameters/compressor").unwrap_or_default()
+}
+
+pub fn compression_state() -> CompressionState {
+    let swaps = procfs::read_swaps().unwrap_or_default();
+    let zram_usage = procfs::swap_usage(&swaps, true);
+    let devices = zram_devices();
+    let active_zram = devices.iter().find(|d| d.disksize > 0);
+    if let Some(dev) = active_zram {
+        let usage = zram_usage
+            .map(|u| format!("{:.1} GiB total, {:.1} GiB free", gib(u.total), gib(u.free)))
+            .unwrap_or_else(|| "not active as swap".to_string());
+        return CompressionState {
+            backend: Some("zram".to_string()),
+            enabled: true,
+            detail: format!(
+                "{} {:.1} GiB {} {}",
+                dev.name,
+                gib(dev.disksize),
+                dev.compressor,
+                usage
+            ),
+        };
+    }
+    if zswap_enabled() {
+        return CompressionState {
+            backend: Some("zswap".to_string()),
+            enabled: true,
+            detail: format!(
+                "zswap enabled, compressor {}, max_pool_percent {}",
+                zswap_compressor(),
+                read_raw("/sys/module/zswap/parameters/max_pool_percent").unwrap_or_default()
+            ),
+        };
+    }
+    CompressionState {
+        backend: None,
+        enabled: false,
+        detail: "no zram device and zswap disabled".to_string(),
+    }
+}
+
+fn gib(bytes: u64) -> f64 {
+    bytes as f64 / (1024.0 * 1024.0 * 1024.0)
+}
+
+fn run(cmd: &str, args: &[&str]) -> Result<(), String> {
+    let output = Command::new(cmd)
+        .args(args)
+        .output()
+        .map_err(|e| format!("{cmd}: {e}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        Err(format!("{cmd} {} failed: {err}", args.join(" ")))
+    }
+}
+
+fn choose_backend(_cfg: &CompressionConfig, requested: CompressionBackend) -> CompressionBackend {
+    match requested {
+        CompressionBackend::Zram | CompressionBackend::Zswap => requested,
+        CompressionBackend::Auto => {
+            if zram_devices().iter().any(|d| d.disksize > 0) {
+                CompressionBackend::Zram
+            } else if zswap_enabled() {
+                CompressionBackend::Zswap
+            } else {
+                let has_disk_swap = procfs::read_swaps()
+                    .map(|devs| devs.iter().any(|d| !d.is_zram && d.total > 0))
+                    .unwrap_or(false);
+                if has_disk_swap {
+                    CompressionBackend::Zswap
+                } else {
+                    CompressionBackend::Zram
+                }
+            }
+        }
+    }
+}
+
+fn write_record(cfg: &crate::config::Config, record: &CompressionRecord) -> Result<(), String> {
+    let path = cfg.compression_state_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let text = serde_json::to_string_pretty(record).map_err(|e| e.to_string())?;
+    fs::write(path, text).map_err(|e| e.to_string())
+}
+
+fn read_record(cfg: &crate::config::Config) -> Option<CompressionRecord> {
+    let text = fs::read_to_string(cfg.compression_state_path()).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn write_zram_unit(size: u64, algo: &str) -> Result<PathBuf, String> {
+    let unit = PathBuf::from("/etc/systemd/system/ramster-zram.service");
+    let script = format!(
+        "modprobe zram num_devices=1 || true; echo 1 > /sys/block/zram0/reset 2>/dev/null || true; echo {algo} > /sys/block/zram0/comp_algorithm 2>/dev/null || true; echo {size} > /sys/block/zram0/disksize; mkswap /dev/zram0; swapon --priority 100 /dev/zram0"
+    );
+    let text = format!(
+        "[Unit]\nDescription=ramster zram swap\nAfter=local-fs.target\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/bin/sh -c '{script}'\n\n[Install]\nWantedBy=multi-user.target\n"
+    );
+    fs::write(&unit, text).map_err(|e| e.to_string())?;
+    Ok(unit)
+}
+
+fn write_zswap_unit(algo: &str, max_pool: u32) -> Result<PathBuf, String> {
+    let unit = PathBuf::from("/etc/systemd/system/ramster-zswap.service");
+    let script = format!(
+        "echo 1 > /sys/module/zswap/parameters/enabled; echo {algo} > /sys/module/zswap/parameters/compressor; echo {max_pool} > /sys/module/zswap/parameters/max_pool_percent"
+    );
+    let text = format!(
+        "[Unit]\nDescription=ramster zswap\nAfter=local-fs.target\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/bin/sh -c '{script}'\n\n[Install]\nWantedBy=multi-user.target\n"
+    );
+    fs::write(&unit, text).map_err(|e| e.to_string())?;
+    Ok(unit)
+}
+
+fn systemctl(args: &[&str]) {
+    let _ = Command::new("systemctl").args(args).output();
+}
+
+pub fn enable(
+    cfg: &crate::config::Config,
+    opts: &CompressOptions,
+) -> Result<CompressionState, String> {
+    let total = procfs::read_meminfo()
+        .map(|m| m.total)
+        .map_err(|e| format!("cannot read MemTotal: {e}"))?;
+    let backend = choose_backend(&cfg.compression, opts.backend);
+    let size = resolve_size(&opts.size, total)?;
+    let mut record = CompressionRecord {
+        backend: String::new(),
+        device: None,
+        unit: None,
+    };
+    match backend {
+        CompressionBackend::Zram => {
+            let _ = run("modprobe", &["zram", "num_devices=1"]);
+            let device = PathBuf::from("/sys/block/zram0");
+            if !device.exists() {
+                let _ = fs::write("/sys/class/zram-control/hot_add", "1");
+            }
+            let device = if device.exists() {
+                device
+            } else {
+                return Err("cannot create /dev/zram0".to_string());
+            };
+            let active = procfs::read_swaps()
+                .map(|d| d.iter().any(|s| s.filename == "/dev/zram0"))
+                .unwrap_or(false);
+            if active {
+                let _ = run("swapoff", &["/dev/zram0"]);
+            }
+            let _ = fs::write(device.join("reset"), "1");
+            let _ = fs::write(device.join("comp_algorithm"), &opts.algo);
+            if cfg.compression.resident_limit_percent > 0 {
+                let limit =
+                    total.saturating_mul(cfg.compression.resident_limit_percent as u64) / 100;
+                let _ = fs::write(device.join("mem_limit"), limit.to_string());
+            }
+            fs::write(device.join("disksize"), size.to_string())
+                .map_err(|e| format!("cannot set zram disksize: {e}"))?;
+            run("mkswap", &["/dev/zram0"])?;
+            run("swapon", &["--priority", "100", "/dev/zram0"])?;
+            record.backend = "zram".to_string();
+            record.device = Some("/dev/zram0".to_string());
+            if opts.persist {
+                let unit = write_zram_unit(size, &opts.algo)?;
+                systemctl(&["daemon-reload"]);
+                let _ = Command::new("systemctl")
+                    .args(["enable", "ramster-zram.service"])
+                    .output();
+                record.unit = Some(unit.display().to_string());
+            }
+        }
+        CompressionBackend::Zswap => {
+            fs::write("/sys/module/zswap/parameters/enabled", "1")
+                .map_err(|e| format!("cannot enable zswap: {e}"))?;
+            let _ = fs::write("/sys/module/zswap/parameters/compressor", &opts.algo);
+            let _ = fs::write(
+                "/sys/module/zswap/parameters/max_pool_percent",
+                opts.max_pool_percent.to_string(),
+            );
+            record.backend = "zswap".to_string();
+            if opts.persist {
+                let unit = write_zswap_unit(&opts.algo, opts.max_pool_percent)?;
+                systemctl(&["daemon-reload"]);
+                let _ = Command::new("systemctl")
+                    .args(["enable", "ramster-zswap.service"])
+                    .output();
+                record.unit = Some(unit.display().to_string());
+            }
+        }
+        CompressionBackend::Auto => unreachable!(),
+    }
+    write_record(cfg, &record)?;
+    Ok(compression_state())
+}
+
+pub fn disable(cfg: &crate::config::Config) -> Result<CompressionState, String> {
+    let record = read_record(cfg);
+    if let Some(record) = &record {
+        if let Some(unit) = &record.unit {
+            if let Some(name) = Path::new(unit).file_name().and_then(|v| v.to_str()) {
+                let _ = Command::new("systemctl")
+                    .args(["disable", "--now", name])
+                    .output();
+            }
+            let _ = fs::remove_file(unit);
+            systemctl(&["daemon-reload"]);
+        }
+        if record.backend == "zram" {
+            let _ = run("swapoff", &["/dev/zram0"]);
+            let _ = fs::write("/sys/block/zram0/reset", "1");
+        }
+        if record.backend == "zswap" {
+            let _ = fs::write("/sys/module/zswap/parameters/enabled", "0");
+        }
+        return Ok(compression_state());
+    }
+    let _ = run("swapoff", &["/dev/zram0"]);
+    let _ = fs::write("/sys/module/zswap/parameters/enabled", "0");
+    Ok(compression_state())
+}

@@ -1,0 +1,323 @@
+# ramster
+
+Лёгкий кроссплатформенный менеджер памяти и early-OOM guard для Linux и Windows 11. Один бинарник, без GUI и фоновых зависимостей.
+
+`ramster` следит за свободной RAM, swap/zram, PSI (Linux) и commit charge (Windows), освобождает рабочие наборы, замораживает фоновые приложения, безопасно завершает прожорливые процессы и умеет включать сжатие памяти.
+
+## Сборка
+
+```bash
+cargo build --release
+```
+
+Без уведомлений:
+
+```bash
+cargo build --release --no-default-features
+```
+
+Требуется Rust 1.95+. На Windows нужен MSVC toolchain и Windows SDK.
+
+## GitHub Actions
+
+- `.github/workflows/ci.yml` — форматирование и тесты на Linux и Windows при каждом push и pull request.
+- `.github/workflows/release-linux.yml` — ручной запуск: собирает `.deb` и `.AppImage` и публикует их в GitHub Release.
+- `.github/workflows/release-windows.yml` — ручной запуск: собирает `ramster.exe` и публикует его в GitHub Release.
+
+Для ручных workflow нужно указать:
+
+- `tag` — тег релиза, например `v0.1.0`;
+- `prerelease` — галочка «это prerelease»;
+- `release_notes` — описание; для переноса строки используйте `\n`.
+
+## Быстрый старт
+
+```bash
+ramster status
+ramster top --limit 15
+ramster clean --dry-run
+ramster guard --once
+ramster guard
+```
+
+`guard` — foreground-демон. Для автозапуска:
+
+```bash
+ramster service install            # пользовательский systemd / Windows service
+ramster service install --system   # системный режим, нужен root/admin
+ramster service status
+```
+
+## Команды
+
+```
+ramster status [--watch] [--interval 1s]
+ramster top [--limit 15] [--sort rss|growth|cpu]
+ramster clean [--working-sets] [--system-working-sets] [--standby] [--modified]
+              [--file-cache] [--registry] [--combine] [--caches] [--slab] [--all]
+              [--compact] [--yes] [--dry-run]
+ramster trim [--idle] [--app NAME] [--pid PID] [--bytes N] [--fraction 0.5] [--dry-run]
+ramster snooze [--app NAME] [--pid PID] [--dry-run]
+ramster freeze <pid|name> [--tree] [--hold 30s] [--reason TEXT]
+ramster thaw <pid|name>|--all
+ramster undo
+ramster kill <pid|name> [--tree] [--signal term|kill] [--yes] [--dry-run]
+ramster kill --dangerous [--top N] [--yes] [--dry-run]
+ramster kill --bloat [--yes] [--dry-run]
+ramster guard [--once] [--dry-run] [--profile safe|balanced|aggressive]
+ramster admit [--need 2G] [--] <command...>
+ramster compress status
+ramster compress enable [--backend zram|zswap|auto] [--algo zstd] [--size 50%]
+                        [--max-pool 20] [--persist] [--yes]
+ramster compress disable [--yes]
+ramster config path|show|init|edit
+ramster config set <key> <value>
+ramster protect list|add <pattern>|remove <pattern>
+ramster bloat list|freeze|kill [--yes] [--dry-run]
+ramster history [--limit N] [--since 1h]
+ramster run --memory 4G [--cpu 75] [--swap 0] -- <command...>
+ramster limit <app> --memory 4G [--cpu 75] [--swap 0] [--save]
+ramster unlimit <app>
+ramster profile list|show <name>|apply <name> [--yes] [--dry-run]
+ramster service install|uninstall|start|stop|status [--system]
+```
+
+Глобальные флаги: `--config PATH`, `--system`, `--json`, `--no-color`.
+
+Коды выхода: `0` — успех, `1` — ошибка, `75` — `admit` не разрешил запуск.
+
+## Что делает
+
+### Наблюдение
+
+`status` показывает RAM, swap, zram, PSI, commit charge и состояние сжатия. `top` сортирует процессы по RSS, CPU или росту за секунду. `--json` даёт машиночитаемый вывод.
+
+### Очистка и trim
+
+Linux:
+
+- `clean --caches|--slab|--all` делает `sync` и `drop_caches` (нужен root).
+- `clean --compact` пишет в `compact_memory`.
+- `clean` без флагов безопасно вызывает `memory.reclaim` для idle cgroup.
+- `trim` освобождает память через `memory.reclaim`.
+
+Windows:
+
+- `clean --working-sets` вызывает `EmptyWorkingSet` для idle-процессов.
+- `--system-working-sets`, `--standby`, `--modified`, `--file-cache`, `--registry`, `--combine` используют `NtSetSystemInformation` и требуют Administrator.
+- `trim` вызывает `EmptyWorkingSet`.
+
+Деструктивные операции требуют `--yes`. `--dry-run` показывает план.
+
+### Freeze и thaw
+
+Linux использует `cgroup.freeze`; если cgroup нет, для ручной команды доступен `SIGSTOP/SIGCONT`. Guard замораживает только процессы с cgroup, потому что иначе память не освобождается.
+
+Windows использует `NtSuspendProcess`/`NtResumeProcess`. После заморозки рабочий набор выталкивается через `EmptyWorkingSet`.
+
+`--hold 30s` записывает deadline в state-файл. Guard размораживает приложение после спада давления (auto-thaw). `undo` размораживает последнюю запись.
+
+### Kill
+
+Перед завершением проверяется `start_time`, чтобы не убить процесс с переиспользованным PID. Linux использует `pidfd` и `SIGTERM` → ожидание → `SIGKILL`. Windows отправляет `WM_CLOSE`, затем `TerminateProcess`.
+
+`kill --dangerous` ранжирует процессы по росту RSS и размеру. `kill --bloat` берёт известные фоновые приложения.
+
+### Guard
+
+Цикл: снимок → policy → trim → freeze → kill → auto-thaw → history.
+
+Пороги по умолчанию:
+
+- RAM: warning при свободных `<15%`, kill при `<10%`.
+- swap: kill-gate при `<5%`; zram: kill-gate при `<10%`.
+- PSI: warning `some.avg10 > 40`, kill `> 85`.
+- Windows commit: warning `85%`, kill `92%`.
+- Freeze: максимум 3 приложения, hold 5 секунд, calm 30 секунд, cooldown 60 секунд.
+
+`--profile safe|balanced|aggressive` перекрывает kill-порог RAM, PSI и порядок действий.
+
+### Admit
+
+```bash
+ramster admit --need 2G
+ramster admit --need 2G -- ./heavy-app
+```
+
+Проверяет запас с учётом резерва, PSI и commit. При отказе возвращает `75` и не запускает команду.
+
+### Сжатие
+
+Linux:
+
+```bash
+sudo ramster compress enable --backend zram --algo zstd --size 50% --persist
+sudo ramster compress enable --backend zswap --max-pool 20 --persist
+sudo ramster compress disable --yes
+```
+
+zram создаётся как `/dev/zram0`, форматируется `mkswap` и включается `swapon`. `--persist` пишет systemd unit. zswap настраивается через sysfs. Не включайте zram и zswap одновременно.
+
+Windows:
+
+```powershell
+ramster compress status
+ramster compress enable
+ramster compress disable --yes
+```
+
+Используется MMAgent (`Get-MMAgent`, `Enable-MMAgent`, `Disable-MMAgent`). Нужен Administrator; алгоритм и размер задаёт Windows.
+
+### Лимиты
+
+Linux `run` и `limit` создают cgroup v2 с `memory.max`, `memory.high`, `memory.swap.max`, `cpu.max`. `limit` применяется к уже запущенным процессам, `--save` сохраняет правило в конфиг.
+
+```bash
+ramster run --memory 2G --cpu 50 -- ./build.sh
+ramster limit firefox --memory 3G --cpu 80 --save
+ramster unlimit firefox
+```
+
+Windows `run` использует Job Object. `limit` для уже запущенных процессов на Windows не поддерживается и возвращает явную ошибку.
+
+### Protect и bloat
+
+`protect add` добавляет шаблон в конфиг. Поддерживаются подстрока, префикс `^`, regex `/.../` и scoped-шаблон `@[cgroup]@ pattern`. Защищённые процессы не trim-ятся, не freeze-ятся и не kill-ятся.
+
+`bloat list` показывает известные фоновые процессы. На Linux список пуст по умолчанию; добавляйте свои имена в `[bloat].safe_to_kill`.
+
+## Конфиг
+
+Пути по умолчанию:
+
+- Linux user: `~/.config/ramster/config.toml`
+- Linux system: `/etc/ramster/config.toml`
+- Windows user: `%APPDATA%\ramster\config.toml`
+- Windows system: `%ProgramData%\ramster\config.toml`
+- История: `~/.local/state/ramster/history.jsonl` или `%LOCALAPPDATA%\ramster\history.jsonl`
+- Состояние: `frozen.json`, `compression.json` в той же state-директории
+
+Создать конфиг:
+
+```bash
+ramster config init
+ramster config show
+ramster config path
+```
+
+Пример:
+
+```toml
+[general]
+interval_ms = 1000
+notify = true
+dry_run = false
+
+[ram]
+warn_min_free_percent = 15.0
+kill_min_free_percent = 10.0
+percent_base = "user_mem"
+reclaimable_as_free_ratio = 0.25
+commit_warn_percent = 85.0
+commit_kill_percent = 92.0
+
+[swap]
+warn_min_free_percent = 15.0
+kill_min_free_percent = 5.0
+
+[zram]
+warn_min_free_percent = 5.0
+kill_min_free_percent = 10.0
+
+[psi]
+enabled = true
+warn_max_percent = 40.0
+kill_max_percent = 85.0
+warn_signal = "some"
+kill_signal = "some"
+amount_to_free = "1GB"
+warn_reset_percent = 20.0
+kill_reset_percent = 62.5
+kill_cooldown_ms = 30000
+check_interval_ms = 5000
+
+[actions]
+order = ["trim", "freeze", "kill"]
+sigterm_wait_ms = 5000
+kill_strategy = "oom_score"
+kill_until = "kill_threshold"
+freeze_max_apps = 3
+freeze_hold_secs = 5
+freeze_calm_secs = 30
+freeze_cooldown_secs = 60
+idle_window_secs = 300
+min_rss_bytes = 209715200
+kill_targets = ["type=renderer", "-contentproc"]
+allow_kill_outside_targets = false
+protect = ["systemd", "gnome-shell", "plasmashell", "kwin", "explorer.exe", "dwm.exe", "csrss.exe", "winlogon.exe", "lsass.exe"]
+
+[cleanup]
+drop_caches = false
+trim_idle = true
+
+[compression]
+backend = "auto"
+algo = "zstd"
+size_percent = 50
+max_pool_percent = 20
+resident_limit_percent = 0
+
+[admit]
+reserve_percent = 10
+reserve_bytes = 536870912
+deny_psi_some = 20.0
+deny_commit_percent = 90.0
+
+[bloat]
+safe_to_kill = []
+
+[limits.firefox]
+memory = 3221225472
+cpu_percent = 80
+swap = 0
+
+[profiles.safe]
+ram_kill_min_free_percent = 8.0
+psi_kill_max_percent = 70.0
+order = ["trim", "freeze"]
+
+[profiles.balanced]
+ram_kill_min_free_percent = 10.0
+psi_kill_max_percent = 85.0
+order = ["trim", "freeze", "kill"]
+
+[profiles.aggressive]
+ram_kill_min_free_percent = 12.0
+psi_kill_max_percent = 60.0
+order = ["trim", "kill"]
+```
+
+Профильные поля перекрывают `[ram].kill_min_free_percent`, `[psi].kill_max_percent` и `[actions].order`. `profiles.*.apps` и `profiles.*.action` используются командой `ramster profile apply`.
+
+## Платформы и ограничения
+
+| Возможность | Linux | Windows 11 |
+|---|---|---|
+| RAM/swap/PSI | `/proc`, `/proc/pressure/memory` | `GlobalMemoryStatusEx`, `GetPerformanceInfo` |
+| Очистка кэшей | `drop_caches`, `compact_memory` | memory lists, file cache, registry |
+| Trim | `memory.reclaim` | `EmptyWorkingSet` |
+| Freeze/thaw | cgroup v2, `SIGSTOP` fallback | `NtSuspendProcess`/`NtResumeProcess` |
+| Kill | pidfd + start_time | `WM_CLOSE` + `TerminateProcess` |
+| Сжатие | zram/zswap | MMAgent |
+| Лимиты | cgroup v2 | Job Object только для `run` |
+| Служба | systemd user/system | SCM |
+
+Ограничения:
+
+- Linux freeze без cgroup v2 не освобождает RAM; guard такие процессы не замораживает.
+- Для `drop_caches`, `compact_memory`, zram/zswap и системной службы нужен root.
+- Windows memory lists, file cache, registry и MMAgent требуют Administrator.
+- Linux user-демон не управляет чужими и root-процессами.
+- `NtSetSystemInformation`, `NtSuspendProcess` и `NtResumeProcess` — недокументированные, но стабильные ntdll-экспорты; при ошибке возвращается понятный статус.
+- `kill` может привести к потере данных. Используйте `--dry-run`, `--yes` и protect-список.
+- Windows `limit` для уже запущенных процессов не поддерживается; используйте `run`.
