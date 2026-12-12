@@ -481,7 +481,7 @@ mod tests {
         assert!(matcher.matches(&proc("firefox")));
         let prefix = Matcher::new(&["^/usr/bin/fire".to_string()]).unwrap();
         assert!(prefix.matches(&proc("firefox")));
-        let scoped = Matcher::new(&["@[/app.slice/]@ firefox".to_string()]).unwrap();
+        let scoped = Matcher::new(&["@[/app.slice]@ firefox".to_string()]).unwrap();
         assert!(scoped.matches(&proc("firefox")));
     }
 }
