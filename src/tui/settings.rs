@@ -204,7 +204,7 @@ mod tests {
         assert_eq!(cfg.general.interval_ms, 100);
         assert_eq!(cfg.actions.freeze_max_apps, 1);
         assert_eq!(cfg.compression.size_percent, 10);
-        for _ in 0..200 {
+        for _ in 0..3000 {
             adjust(&mut cfg, SettingId::Interval, 1);
             adjust(&mut cfg, SettingId::FreezeMax, 1);
             adjust(&mut cfg, SettingId::CompressionSize, 1);
