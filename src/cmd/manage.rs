@@ -4,9 +4,7 @@ use crate::cli::{
 };
 use crate::config::{Config, LimitRule};
 use crate::history::FrozenStore;
-use crate::model::{
-    ActionKind, CompressOptions, CompressionBackend, FrozenEntry, LimitOptions, ProcInfo,
-};
+use crate::model::{ActionKind, CompressOptions, CompressionBackend, FrozenEntry, LimitOptions};
 use crate::policy;
 use crate::service;
 use crate::sys;
@@ -330,7 +328,7 @@ fn apply_profile(_cli: &Cli, cfg: &Config, name: &str, yes: bool, dry_run: bool)
                     }
                 }
                 ActionKind::Kill => {
-                    if !*yes || *dry_run {
+                    if !yes || dry_run {
                         println!("would kill {} - add --yes", proc.display_name());
                     } else {
                         let report = sys::kill_process(

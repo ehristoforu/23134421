@@ -485,7 +485,7 @@ fn bloat_kill(cli: &Cli, cfg: &Config, yes: bool, dry_run: bool) -> Result<()> {
         return Ok(());
     }
     for proc in candidates {
-        if !*yes || *dry_run {
+        if !yes || dry_run {
             println!(
                 "would kill {} (pid {}, {}) - add --yes",
                 proc.display_name(),

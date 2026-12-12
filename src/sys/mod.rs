@@ -25,14 +25,14 @@ pub(crate) mod winproc;
 pub use linux::{
     clean, compression_disable, compression_enable, compression_status, default_bloat,
     default_protected, foreground_pid, freeze, is_elevated, kill_process, limit_app,
-    reclaim_after_freeze, run_limited, sleep_ms, snapshot, thaw_all, thaw_entry, trim, unlimit_app,
+    reclaim_after_freeze, run_limited, sleep_ms, snapshot, thaw_entry, trim, unlimit_app,
 };
 
 #[cfg(windows)]
 pub use windows::{
     clean, compression_disable, compression_enable, compression_status, default_bloat,
     default_protected, foreground_pid, freeze, is_elevated, kill_process, limit_app,
-    reclaim_after_freeze, run_limited, sleep_ms, snapshot, thaw_all, thaw_entry, trim, unlimit_app,
+    reclaim_after_freeze, run_limited, sleep_ms, snapshot, thaw_entry, trim, unlimit_app,
 };
 
 #[cfg(target_os = "linux")]

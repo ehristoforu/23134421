@@ -11,7 +11,7 @@ pub fn install(system: bool) -> Result<()> {
         let exe = std::env::current_exe().context("cannot resolve current executable")?;
         let mode = if system { " --system" } else { "" };
         let unit = format!(
-            "[Unit]\nDescription=ramster memory guard\nAfter=graphical-session.target\nStartLimitIntervalSec=300\nStartLimitBurst=5\n\n[Service]\nType=simple\nExecStart="{}" guard{}\nRestart=on-failure\nRestartSec=5s\nLimitMEMLOCK=64M\n\n[Install]\nWantedBy=default.target\n",
+            "[Unit]\nDescription=ramster memory guard\nAfter=graphical-session.target\nStartLimitIntervalSec=300\nStartLimitBurst=5\n\n[Service]\nType=simple\nExecStart=\"{}\" guard{}\nRestart=on-failure\nRestartSec=5s\nLimitMEMLOCK=64M\n\n[Install]\nWantedBy=default.target\n",
             exe.display(),
             mode
         );
