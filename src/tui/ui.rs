@@ -111,7 +111,7 @@ fn draw_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 "up/down select  enter run  t trim  c clean  a thaw all  e compression  q quit"
             }
             Page::Processes => {
-                "up/down select  f freeze  t thaw  k kill  a thaw all  s sort  r refresh  q quit"
+                "up/down select  f freeze  t thaw  x kill  a thaw all  s sort  r refresh  q quit"
             }
             Page::Settings => {
                 "up/down select  left/right adjust  enter toggle  s save  l reload  q quit"
@@ -307,7 +307,7 @@ fn draw_processes(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         app.sort.label()
     );
     let block = panel_owned(title).title_bottom(
-        Line::from(" f freeze  t thaw  k kill  s sort ").style(Style::default().fg(MUTED).bg(BG)),
+        Line::from(" f freeze  t thaw  x kill  s sort ").style(Style::default().fg(MUTED).bg(BG)),
     );
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -422,7 +422,7 @@ fn draw_help(frame: &mut Frame<'_>, app: &App, area: Rect) {
             Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
         )),
         help_line("f / t", "freeze or thaw selected process"),
-        help_line("k", "kill selected process (confirmation)"),
+        help_line("x", "kill selected process (confirmation)"),
         help_line("a", "thaw all frozen processes"),
         help_line("s", "cycle sort mode"),
         Line::from(""),

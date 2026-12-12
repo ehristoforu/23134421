@@ -319,7 +319,7 @@ impl App {
                     self.request_action(Action::Thaw(proc));
                 }
             }
-            KeyCode::Char('k') => {
+            KeyCode::Char('x') => {
                 if let Some(proc) = self.selected_process().cloned() {
                     self.request_action(Action::Kill(proc));
                 }
@@ -350,9 +350,9 @@ impl App {
     fn on_mouse(&mut self, mouse: MouseEvent) {
         if self.confirm.is_some() {
             if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
-                if self.confirm_yes.contains((mouse.column, mouse.row)) {
+                if self.confirm_yes.contains((mouse.column, mouse.row).into()) {
                     self.apply_confirm();
-                } else if self.confirm_no.contains((mouse.column, mouse.row)) {
+                } else if self.confirm_no.contains((mouse.column, mouse.row).into()) {
                     self.confirm = None;
                 }
             }
@@ -370,7 +370,7 @@ impl App {
         if let Some(page) = self
             .tab_rects
             .iter()
-            .find(|(rect, _)| rect.contains((x, y)))
+            .find(|(rect, _)| rect.contains((x, y).into()))
             .map(|(_, page)| *page)
         {
             self.page = page;
@@ -381,7 +381,7 @@ impl App {
                 let clicked = self
                     .action_rects
                     .iter()
-                    .find(|(rect, _)| rect.contains((x, y)))
+                    .find(|(rect, _)| rect.contains((x, y).into()))
                     .map(|(_, index)| *index);
                 if let Some(index) = clicked {
                     self.actions_state.select(Some(index));
@@ -390,7 +390,7 @@ impl App {
                 }
             }
             Page::Processes => {
-                if self.table_rect.contains((x, y)) && y > self.table_rect.y {
+                if self.table_rect.contains((x, y).into()) && y > self.table_rect.y {
                     let row = (y - self.table_rect.y - 1) as usize + self.table_state.offset();
                     if row < self.processes.len() {
                         self.table_state.select(Some(row));
@@ -398,7 +398,7 @@ impl App {
                 }
             }
             Page::Settings => {
-                if self.settings_rect.contains((x, y)) {
+                if self.settings_rect.contains((x, y).into()) {
                     let row = (y - self.settings_rect.y) as usize + self.settings_state.offset();
                     if row < settings::ALL.len() {
                         self.settings_state.select(Some(row));
