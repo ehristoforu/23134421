@@ -170,3 +170,18 @@ pub fn history(entries: &[HistoryEntry], json: bool) {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::fmt_bytes;
+
+    #[test]
+    fn bytes_format_boundaries() {
+        assert_eq!(fmt_bytes(0), "0 B");
+        assert_eq!(fmt_bytes(1023), "1023 B");
+        assert_eq!(fmt_bytes(1024), "1.0 KiB");
+        assert_eq!(fmt_bytes(1024 * 1024), "1.0 MiB");
+        assert_eq!(fmt_bytes(3 * 1024 * 1024 * 1024), "3.00 GiB");
+        assert_eq!(fmt_bytes(2 * 1024_u64.pow(4)), "2.00 TiB");
+    }
+}

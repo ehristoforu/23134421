@@ -259,3 +259,17 @@ pub fn low_memory_event() -> Option<HANDLE> {
         Some(handle)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn platform_windows_memory_snapshot_is_plausible() {
+        let memory = memory_info();
+        assert!(memory.total_physical > 0);
+        assert!(memory.available_physical <= memory.total_physical);
+        let perf = perf_info();
+        assert!(perf.page_size > 0);
+    }
+}

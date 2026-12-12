@@ -483,6 +483,21 @@ impl Config {
                 "psi.check_interval_ms must be between 100 and 300000".to_string(),
             ));
         }
+        if self.compression.size_percent == 0 || self.compression.size_percent > 100 {
+            return Err(ConfigError::Invalid(
+                "compression.size_percent must be between 1 and 100".to_string(),
+            ));
+        }
+        if self.compression.max_pool_percent > 100 {
+            return Err(ConfigError::Invalid(
+                "compression.max_pool_percent must be between 0 and 100".to_string(),
+            ));
+        }
+        if self.compression.resident_limit_percent > 100 {
+            return Err(ConfigError::Invalid(
+                "compression.resident_limit_percent must be between 0 and 100".to_string(),
+            ));
+        }
         if self.actions.order.is_empty() {
             return Err(ConfigError::Invalid(
                 "actions.order must contain at least one action".to_string(),
@@ -603,5 +618,148 @@ mod tests {
     #[test]
     fn defaults_validate() {
         Config::default().validate().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod extended_tests {
+    use super::*;
+    use std::fs;
+    use std::io::Write;
+
+    #[test]
+    fn unknown_keys_are_rejected() {
+        let error = toml::from_str::<Config>("[ram]\nunknown_option = 1\n").unwrap_err();
+        assert!(error.to_string().contains("unknown field"));
+    }
+
+    #[test]
+    fn invalid_percentages_are_rejected() {
+        let mut cfg = Config::default();
+        cfg.ram.warn_min_free_percent = 101.0;
+        assert!(cfg.validate().is_err());
+        cfg = Config::default();
+        cfg.ram.warn_min_free_percent = 10.0;
+        cfg.ram.kill_min_free_percent = 10.0;
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn psi_thresholds_are_ordered() {
+        let mut cfg = Config::default();
+        cfg.psi.warn_max_percent = 80.0;
+        cfg.psi.kill_max_percent = 70.0;
+        assert!(cfg.validate().is_err());
+        cfg = Config::default();
+        cfg.psi.warn_reset_percent = 45.0;
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn byte_thresholds_must_parse() {
+        let mut cfg = Config::default();
+        cfg.ram.kill_min_free_bytes = Some("12 elephants".to_string());
+        assert!(cfg.validate().is_err());
+        cfg.ram.kill_min_free_bytes = Some("1GB".to_string());
+        assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn size_parser_handles_units_and_bounds() {
+        assert_eq!(parse_size("1.5GiB").unwrap(), 1_610_612_736);
+        assert_eq!(parse_size(" 4096 kb ").unwrap(), 4_194_304);
+        assert!(parse_size("").is_err());
+        assert!(parse_size("-1GB").is_err());
+        assert!(parse_size("10XB").is_err());
+        assert!(parse_size_spec("101%").is_err());
+        assert_eq!(parse_size_spec("12.5%").unwrap(), SizeSpec::Percent(12.5));
+        assert_eq!(resolve_size("100%", 999).unwrap(), 999);
+    }
+
+    #[test]
+    fn profile_merges_only_defined_fields() {
+        let mut cfg = Config::default();
+        cfg.profiles.insert(
+            "lean".to_string(),
+            ProfileConfig {
+                ram_kill_min_free_percent: Some(7.0),
+                psi_kill_max_percent: Some(70.0),
+                order: Some(vec![ActionKind::Trim, ActionKind::Freeze]),
+                apps: vec!["firefox".to_string()],
+                action: Some(ActionKind::Freeze),
+            },
+        );
+        let old_warn = cfg.ram.warn_min_free_percent;
+        cfg.apply_profile("lean").unwrap();
+        assert_eq!(cfg.ram.kill_min_free_percent, 7.0);
+        assert_eq!(cfg.ram.warn_min_free_percent, old_warn);
+        assert_eq!(cfg.psi.kill_max_percent, 70.0);
+        assert_eq!(cfg.actions.order.len(), 2);
+        assert!(cfg.apply_profile("missing").is_err());
+    }
+
+    #[test]
+    fn profile_cannot_break_validation() {
+        let mut cfg = Config::default();
+        cfg.profiles.insert(
+            "bad".to_string(),
+            ProfileConfig {
+                ram_kill_min_free_percent: Some(90.0),
+                ..ProfileConfig::default()
+            },
+        );
+        assert!(cfg.apply_profile("bad").is_err());
+    }
+
+    #[test]
+    fn load_and_save_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let cfg = Config::default();
+        cfg.save(Some(path.clone()), false).unwrap();
+        let loaded = Config::load(Some(path), false).unwrap();
+        assert_eq!(loaded.general.interval_ms, cfg.general.interval_ms);
+        assert_eq!(
+            loaded.ram.kill_min_free_percent,
+            cfg.ram.kill_min_free_percent
+        );
+    }
+
+    #[test]
+    fn malformed_file_reports_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut file = fs::File::create(&path).unwrap();
+        writeln!(file, "not = [valid").unwrap();
+        let error = Config::load(Some(path.clone()), false).unwrap_err();
+        assert!(error.to_string().contains("config.toml"));
+    }
+
+    #[test]
+    fn missing_file_uses_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config::load(Some(dir.path().join("absent.toml")), false).unwrap();
+        assert_eq!(cfg.general.interval_ms, 1000);
+    }
+
+    #[test]
+    fn compression_ranges_are_validated() {
+        let mut cfg = Config::default();
+        cfg.compression.size_percent = 0;
+        assert!(cfg.validate().is_err());
+        cfg = Config::default();
+        cfg.compression.max_pool_percent = 101;
+        assert!(cfg.validate().is_err());
+        cfg = Config::default();
+        cfg.compression.resident_limit_percent = 101;
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn compression_defaults_are_conservative() {
+        let cfg = Config::default();
+        assert!(cfg.compression.auto_enable);
+        assert!((1..=100).contains(&cfg.compression.size_percent));
+        assert!(cfg.compression.max_pool_percent <= 100);
     }
 }

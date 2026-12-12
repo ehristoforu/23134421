@@ -91,3 +91,26 @@ pub fn processes() -> anyhow::Result<Vec<ProcInfo>> {
 pub fn process_by_pid(pid: u32) -> anyhow::Result<Option<ProcInfo>> {
     Ok(processes()?.into_iter().find(|p| p.pid == pid))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn process_listing_contains_current_process() {
+        let processes = processes().unwrap();
+        assert!(!processes.is_empty());
+        assert!(processes.iter().any(|proc| proc.pid == std::process::id()));
+    }
+
+    #[test]
+    fn missing_pid_returns_none() {
+        assert!(process_by_pid(u32::MAX - 1).unwrap().is_none());
+    }
+
+    #[test]
+    fn process_keys_are_sorted() {
+        let processes = processes().unwrap();
+        assert!(processes.windows(2).all(|pair| pair[0].pid <= pair[1].pid));
+    }
+}

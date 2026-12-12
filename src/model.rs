@@ -384,3 +384,105 @@ pub struct GrowthSample {
     pub at: Option<std::time::Instant>,
     pub growth_bps: f64,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn proc_info() -> ProcInfo {
+        ProcInfo {
+            pid: 42,
+            ppid: Some(1),
+            name: String::new(),
+            exe: Some("/opt/My App/binary.exe".to_string()),
+            cmdline: "binary --flag".to_string(),
+            user: Some("1000".to_string()),
+            rss: 1024,
+            virtual_mem: 4096,
+            cpu_usage: 1.5,
+            start_time: 7,
+            oom_score: Some(30),
+            cgroup: Some("/user.slice/app".to_string()),
+            status: "Run".to_string(),
+        }
+    }
+
+    #[test]
+    fn usage_math_is_saturating() {
+        let usage = Usage { free: 2, total: 10 };
+        assert_eq!(usage.used(), 8);
+        assert!((usage.free_percent() - 20.0).abs() < f64::EPSILON);
+        assert!((usage.used_percent() - 80.0).abs() < f64::EPSILON);
+        assert_eq!(
+            Usage {
+                free: 20,
+                total: 10
+            }
+            .used(),
+            0
+        );
+        assert_eq!(Usage::default().free_percent(), 100.0);
+    }
+
+    #[test]
+    fn display_name_falls_back_to_executable() {
+        let mut proc = proc_info();
+        assert_eq!(proc.display_name(), "binary.exe");
+        proc.exe = None;
+        assert_eq!(proc.display_name(), "pid 42");
+    }
+
+    #[test]
+    fn exe_name_splits_both_separators() {
+        let mut proc = proc_info();
+        assert_eq!(proc.exe_name(), Some("binary.exe"));
+        proc.exe = Some(r"C:\Program Files\App\app.exe".to_string());
+        assert_eq!(proc.exe_name(), Some("app.exe"));
+        proc.exe = None;
+        assert_eq!(proc.exe_name(), None);
+    }
+
+    #[test]
+    fn text_search_is_case_insensitive() {
+        let proc = proc_info();
+        assert!(proc.matches_text("BINARY"));
+        assert!(proc.matches_text("--flag"));
+        assert!(!proc.matches_text("firefox"));
+    }
+
+    #[test]
+    fn freeze_handle_identity_is_stable() {
+        let cgroup = FreezeHandle::Cgroup {
+            path: "/a/b".to_string(),
+            pid: Some(5),
+            name: "app".to_string(),
+        };
+        assert_eq!(cgroup.key(), "cg:/a/b");
+        assert_eq!(cgroup.snapshot(), (Some(5), None, Some("/a/b".to_string())));
+        let pid = FreezeHandle::Pid {
+            pid: 5,
+            start_time: 99,
+            name: "app".to_string(),
+        };
+        assert_eq!(pid.key(), "pid:5:99");
+        assert_eq!(pid.snapshot(), (Some(5), Some(99), None));
+        assert_eq!(pid.name(), "app");
+    }
+
+    #[test]
+    fn metric_and_action_display() {
+        assert_eq!(Metric::Ram.to_string(), "ram");
+        assert_eq!(Metric::Commit.to_string(), "commit");
+        assert_eq!(ActionKind::Trim.to_string(), "trim");
+        assert_eq!(ActionKind::Freeze.to_string(), "freeze");
+    }
+
+    #[test]
+    fn report_defaults_are_empty() {
+        let report = ActionReport::new("trim", "app");
+        assert!(report.details.is_empty());
+        assert_eq!(report.target, "app");
+        assert!(!report.dry_run);
+        assert!(CleanReport::default().operations.is_empty());
+    }
+}

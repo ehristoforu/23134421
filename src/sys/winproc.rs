@@ -205,3 +205,24 @@ pub fn kill_process(
     report.freed_bytes = Some(proc.rss);
     Ok(report)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn platform_windows_critical_processes_are_protected() {
+        let list = default_protected();
+        for name in ["lsass.exe", "csrss.exe", "winlogon.exe", "services.exe"] {
+            assert!(list.contains(&name), "{name}");
+        }
+    }
+
+    #[test]
+    fn platform_windows_bloat_list_is_conservative() {
+        let list = default_bloat();
+        assert!(list.contains(&"msedge.exe"));
+        assert!(list.contains(&"OneDrive.exe"));
+        assert!(!list.contains(&"lsass.exe"));
+    }
+}

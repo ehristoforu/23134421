@@ -291,3 +291,40 @@ pub fn unlimit_app(app: &str) -> anyhow::Result<()> {
 pub fn sleep_ms(ms: u64) {
     std::thread::sleep(Duration::from_millis(ms));
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sys::{winmem, winproc};
+
+    #[test]
+    fn platform_windows_memory_info_is_sane() {
+        let memory = winmem::memory_info();
+        assert!(memory.total_physical > 0);
+        assert!(memory.available_physical <= memory.total_physical);
+        assert!(memory.memory_load <= 100);
+    }
+
+    #[test]
+    fn platform_windows_snapshot_has_ram_and_commit() {
+        let snap = snapshot(&Config::default()).unwrap();
+        assert!(snap.ram.total > 0);
+        assert!(snap.commit.is_some());
+    }
+
+    #[test]
+    fn platform_windows_protected_list_covers_critical_processes() {
+        let list = default_protected();
+        for name in ["lsass.exe", "csrss.exe", "winlogon.exe", "dwm.exe"] {
+            assert!(list.contains(&name), "{name}");
+        }
+        assert!(!default_bloat().is_empty());
+    }
+
+    #[test]
+    fn platform_windows_queries_do_not_panic() {
+        let _ = is_elevated();
+        let _ = foreground_pid();
+        let _ = winproc::default_bloat();
+    }
+}

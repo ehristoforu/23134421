@@ -131,3 +131,141 @@ impl FrozenStore {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{FrozenEntry, HistoryEntry};
+    use std::fs;
+
+    fn entry(target: &str) -> HistoryEntry {
+        HistoryEntry {
+            ts_ms: 1,
+            action: "freeze".to_string(),
+            target: target.to_string(),
+            pid: Some(42),
+            start_time: Some(7),
+            cgroup: Some("/app".to_string()),
+            result: "frozen".to_string(),
+            freed_bytes: Some(100),
+            reason: None,
+        }
+    }
+
+    fn frozen(key: &str, name: &str) -> FrozenEntry {
+        FrozenEntry {
+            key: key.to_string(),
+            pid: Some(42),
+            start_time: Some(7),
+            cgroup: Some("/app".to_string()),
+            name: name.to_string(),
+            frozen_at_ms: 1,
+            deadline_ms: Some(2),
+        }
+    }
+
+    #[test]
+    fn history_appends_and_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = HistoryLog {
+            path: dir.path().join("history.jsonl"),
+        };
+        for index in 0..5 {
+            let mut item = entry(&index.to_string());
+            item.ts_ms = index;
+            log.append(&item).unwrap();
+        }
+        let last = log.read_last(2).unwrap();
+        assert_eq!(last.len(), 2);
+        assert_eq!(last[0].target, "3");
+        assert_eq!(last[1].target, "4");
+    }
+
+    #[test]
+    fn malformed_history_lines_are_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        fs::write(&path, "not json\n{\"ts_ms\":1}\n").unwrap();
+        let log = HistoryLog { path };
+        assert!(log.read_last(10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn missing_history_is_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = HistoryLog {
+            path: dir.path().join("absent.jsonl"),
+        };
+        assert!(log.read_last(10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn frozen_store_round_trips_and_replaces_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("frozen.json");
+        let mut store = FrozenStore {
+            path: path.clone(),
+            entries: Vec::new(),
+        };
+        store.add(frozen("pid:1:2", "one")).unwrap();
+        store.add(frozen("pid:1:2", "replaced")).unwrap();
+        store.add(frozen("cg:/app", "two")).unwrap();
+        assert_eq!(store.entries().len(), 2);
+
+        let mut loaded = FrozenStore {
+            path: path.clone(),
+            entries: Vec::new(),
+        };
+        loaded.reload().unwrap();
+        assert_eq!(loaded.entries().len(), 2);
+        assert!(loaded.keys().contains("pid:1:2"));
+        assert_eq!(loaded.find("REPLACED").len(), 1);
+        assert_eq!(loaded.find("42").len(), 2);
+        assert_eq!(loaded.remove("cg:/app").unwrap().name, "two");
+        assert!(loaded.remove("missing").is_none());
+    }
+
+    #[test]
+    fn take_all_clears_store_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("frozen.json");
+        let mut store = FrozenStore {
+            path: path.clone(),
+            entries: vec![frozen("a", "a"), frozen("b", "b")],
+        };
+        store.save().unwrap();
+        assert_eq!(store.take_all().len(), 2);
+        assert!(store.entries().is_empty());
+        let mut loaded = FrozenStore {
+            path,
+            entries: Vec::new(),
+        };
+        loaded.reload().unwrap();
+        assert!(loaded.entries().is_empty());
+    }
+
+    #[test]
+    fn corrupt_frozen_file_is_tolerated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("frozen.json");
+        fs::write(&path, "{broken").unwrap();
+        let store = FrozenStore {
+            path,
+            entries: Vec::new(),
+        };
+        let mut reloaded = store;
+        reloaded.reload().unwrap();
+        assert!(reloaded.entries().is_empty());
+    }
+
+    #[test]
+    fn reload_missing_file_clears_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = FrozenStore {
+            path: dir.path().join("none.json"),
+            entries: vec![frozen("a", "a")],
+        };
+        store.reload().unwrap();
+        assert!(store.entries().is_empty());
+    }
+}

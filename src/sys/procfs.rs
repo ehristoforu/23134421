@@ -187,7 +187,7 @@ pub fn read_pid_rss(pid: u32) -> Option<u64> {
 pub fn cgroup_fs_path(cgroup: &str) -> PathBuf {
     let mut path = PathBuf::from("/sys/fs/cgroup");
     for part in cgroup.trim_start_matches('/').split('/') {
-        if !part.is_empty() {
+        if !part.is_empty() && part != "." && part != ".." {
             path.push(part);
         }
     }
@@ -233,5 +233,90 @@ mod tests {
         fields[19] = "4242";
         let text = format!("1 (name with space) {}", fields.join(" "));
         assert_eq!(parse_stat_start_time(&text), Some(4242));
+    }
+}
+
+#[cfg(test)]
+mod extended_tests {
+    use super::*;
+
+    #[test]
+    fn meminfo_requires_total() {
+        assert!(parse_meminfo("MemAvailable: 100 kB\n").is_none());
+        assert!(parse_meminfo("MemTotal: not-a-number\n").is_none());
+        assert!(parse_meminfo("").is_none());
+    }
+
+    #[test]
+    fn meminfo_rejects_partial_garbage_lines() {
+        assert!(parse_meminfo("MemTotal: 100 kB\nbroken line\n").is_none());
+        let text = "MemTotal: 100 kB\nMemAvailable: 25 kB\n";
+        let info = parse_meminfo(text).unwrap();
+        assert_eq!(info.total, 102_400);
+        assert_eq!(info.available, 25_600);
+    }
+
+    #[test]
+    fn swaps_skip_header_and_bad_rows() {
+        let text = "Filename Type Size Used Priority\nbad row\n/dev/sda1 partition 1024 512 -1\n";
+        let devs = parse_swaps(text);
+        assert_eq!(devs.len(), 1);
+        assert_eq!(devs[0].total, 1024 * 1024);
+        assert_eq!(devs[0].used, 512 * 1024);
+        assert_eq!(devs[0].priority, -1);
+    }
+
+    #[test]
+    fn usage_is_split_between_zram_and_disk_swap() {
+        let text = "Filename Type Size Used Priority\n/dev/zram0 partition 100 20 100\n/dev/sda2 partition 300 30 -2\n";
+        let devs = parse_swaps(text);
+        let all = swap_usage(&devs, false).unwrap();
+        let zram = swap_usage(&devs, true).unwrap();
+        assert_eq!(all.total, 400 * 1024);
+        assert_eq!(zram.total, 100 * 1024);
+        assert_eq!(zram.free, 80 * 1024);
+        assert!(swap_usage(&[], false).is_none());
+    }
+
+    #[test]
+    fn psi_requires_avg10() {
+        assert!(parse_psi("some total=10").is_none());
+        assert!(parse_psi("garbage avg10=x total=1").is_none());
+        let psi = parse_psi("full avg10=2.5 total=7\n").unwrap();
+        assert_eq!(psi.full_avg10, 2.5);
+        assert_eq!(psi.full_total, 7);
+        assert_eq!(psi.some_avg10, 0.0);
+    }
+
+    #[test]
+    fn stat_parser_handles_truncated_input() {
+        assert!(parse_stat_start_time("").is_none());
+        assert!(parse_stat_start_time("1 (no close").is_none());
+        assert!(parse_stat_start_time("1 (x) S").is_none());
+    }
+
+    #[test]
+    fn cgroup_path_cannot_escape_the_hierarchy() {
+        assert_eq!(
+            cgroup_fs_path("/../../etc"),
+            PathBuf::from("/sys/fs/cgroup/etc")
+        );
+        assert_eq!(
+            cgroup_fs_path("//a//./b/../c"),
+            PathBuf::from("/sys/fs/cgroup/a/b/c")
+        );
+        assert_eq!(cgroup_fs_path("/"), PathBuf::from("/sys/fs/cgroup"));
+    }
+
+    #[test]
+    fn live_proc_files_are_readable() {
+        let info = read_meminfo().unwrap();
+        assert!(info.total > 0);
+        assert!(info.available <= info.total);
+        assert!(read_pid_start_time(std::process::id()).unwrap() > 0);
+        if let Some(cgroup) = read_pid_cgroup(std::process::id()) {
+            assert!(cgroup.starts_with('/'));
+        }
+        assert!(read_pid_rss(std::process::id()).is_some());
     }
 }

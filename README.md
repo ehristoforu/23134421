@@ -1,6 +1,8 @@
+<p align="center"><img src="https://raw.githubusercontent.com/ehristoforu/23134421/main/assets/ramster.png" width="160" alt="ramster logo"></p>
+
 # ramster
 
-Лёгкий кроссплатформенный менеджер памяти и early-OOM guard для Linux и Windows 11. Один бинарник, без GUI и фоновых зависимостей.
+Лёгкий кроссплатформенный менеджер памяти и early-OOM guard для Linux и Windows 11. Один бинарник: CLI, TUI и системный трей без внешних зависимостей.
 
 `ramster` следит за свободной RAM, swap/zram, PSI (Linux) и commit charge (Windows), освобождает рабочие наборы, замораживает фоновые приложения, безопасно завершает прожорливые процессы и умеет включать сжатие памяти.
 
@@ -36,9 +38,13 @@ cargo build --release --no-default-features
 
 ## GitHub Actions
 
-- `.github/workflows/ci.yml` — форматирование и тесты на Linux и Windows при каждом push и pull request.
+- `.github/workflows/tests-common.yml` — общие тесты (конфиг, политика, история, CLI, парсеры) на Linux и Windows.
+- `.github/workflows/tests-linux.yml` — Linux-специфичные тесты `/proc`, cgroup, zram и реального снимка памяти.
+- `.github/workflows/tests-windows.yml` — Windows-специфичные тесты Win32-снимка памяти и защитных списков.
 - `.github/workflows/release-linux.yml` — ручной запуск: собирает `.deb` и `.AppImage` и публикует их в GitHub Release.
 - `.github/workflows/release-windows.yml` — ручной запуск: собирает `ramster.exe` и публикует его в GitHub Release.
+
+Все три тестовых workflow запускаются на каждый push и pull request.
 
 Для ручных workflow нужно указать:
 
@@ -77,6 +83,7 @@ sudo ramster service status --system
 ramster status [--watch] [--interval 1s]
 ramster top [--limit 15] [--sort rss|growth|cpu]
 ramster tui [--interval 1s]
+ramster tray
 ramster clean [--working-sets] [--system-working-sets] [--standby] [--modified]
               [--file-cache] [--registry] [--combine] [--caches] [--slab] [--all]
               [--compact] [--yes] [--dry-run]
@@ -214,7 +221,31 @@ ramster tui
 ramster tui --interval 500ms
 ```
 
-Полноэкранный лёгкий дашборд: RAM/swap/zram/PSI/commit, топ процессов и пиксельный маскот. Клавиши: `q` — выход, `r` — обновить. TUI только читает состояние и не требует root.
+Панельный полноэкранный дашборд в пастельно-оранжевой гамме с нативным рендером `assets/ramster.svg` (через `assets/ramster.png`) и без мерцания: ratatui перерисовывает только изменившиеся ячейки.
+
+Разделы: **Dashboard**, **Processes**, **Settings**, **Help**. Работают клавиатура и мышь.
+
+- Dashboard: RAM, swap/zram, PSI, commit, сжатие, список действий.
+- Processes: таблица процессов, сортировка, freeze/thaw/kill, thaw all.
+- Settings: пороги RAM/PSI, интервал, freeze hold, авто-сжатие; `s` сохраняет конфиг, `l` перечитывает.
+- Подтверждение для kill, clean и переключения сжатия.
+- Действия, меняющие память или процессы, выполняются в фоновом потоке и могут требовать root/Administrator.
+
+Основные клавиши: `Tab`/`1-4` — разделы, `↑↓` — выбор, `Enter` — действие, `r`/`F5` — обновить, `q` — выход. Мышь: клик по вкладкам, кнопкам, строкам процессов и настройкам.
+
+### Трей
+
+```bash
+ramster tray
+```
+
+Одинаковое поведение на Linux и Windows: иконка ramster в системном трее, подсказка с процентом занятой RAM и меню.
+
+- **Open dashboard** — открывает TUI в терминале.
+- **Show status** — показывает уведомление с RAM и состоянием сжатия.
+- **Quit** — закрывает трей.
+
+Установщики добавляют трей в автозапуск графической сессии: `/etc/xdg/autostart/ramster-tray.desktop` на Linux и ключ `HKLM\Software\Microsoft\Windows\CurrentVersion\Run` на Windows. Трей работает от обычного пользователя и не требует root/Administrator.
 
 ### Protect и bloat
 

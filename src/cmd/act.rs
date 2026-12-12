@@ -501,3 +501,37 @@ fn bloat_kill(cli: &Cli, cfg: &Config, yes: bool, dry_run: bool) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::ProcInfo;
+
+    fn proc(pid: u32, rss: u64) -> ProcInfo {
+        ProcInfo {
+            pid,
+            ppid: None,
+            name: "app".to_string(),
+            exe: None,
+            cmdline: String::new(),
+            user: None,
+            rss,
+            virtual_mem: 0,
+            cpu_usage: 0.0,
+            start_time: 1,
+            oom_score: None,
+            cgroup: None,
+            status: "Run".to_string(),
+        }
+    }
+
+    #[test]
+    fn dangerous_growth_is_positive_only() {
+        let first = vec![proc(1, 100), proc(2, 500)];
+        let second = vec![proc(1, 400), proc(2, 300), proc(3, 900)];
+        let growth = growth_map(&first, &second);
+        assert_eq!(growth.get(&1), Some(&300.0));
+        assert_eq!(growth.get(&2), Some(&0.0));
+        assert!(!growth.contains_key(&3));
+    }
+}

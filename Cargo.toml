@@ -19,8 +19,13 @@ sysinfo = { version = "0.40.5", default-features = false, features = ["system"] 
 regex = "1"
 humantime = "2"
 crossterm = "0.28"
+ratatui = { version = "0.29", default-features = false, features = ["crossterm"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 notify-rust = { version = "4", optional = true }
+
+[dev-dependencies]
+tempfile = "3"
 
 [features]
 default = ["notify"]
@@ -28,6 +33,9 @@ notify = ["dep:notify-rust"]
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
@@ -40,8 +48,13 @@ windows-sys = { version = "0.61", features = [
   "Win32_System_LibraryLoader",
   "Win32_System_JobObjects",
   "Win32_UI_WindowsAndMessaging",
+  "Win32_System_Console",
 ] }
 windows-service = "0.8.1"
+tray-icon = { version = "0.27", default-features = false, features = ["muda-common-controls-v6"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winres = "0.1"
 
 [profile.release]
 opt-level = "s"

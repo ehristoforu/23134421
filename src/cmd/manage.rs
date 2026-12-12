@@ -83,7 +83,11 @@ fn set_key(cfg: &mut Config, key: &str, value: &str) -> Result<()> {
         "psi.warn_max_percent" => cfg.psi.warn_max_percent = f(value)?,
         "psi.kill_max_percent" => cfg.psi.kill_max_percent = f(value)?,
         "psi.amount_to_free" => cfg.psi.amount_to_free = value.to_string(),
-        "actions.freeze_max_apps" => cfg.actions.freeze_max_apps = u(value)? as usize,
+        "actions.freeze_max_apps" => {
+            cfg.actions.freeze_max_apps = value
+                .parse::<usize>()
+                .map_err(|_| anyhow::anyhow!("'{value}' is not a number"))?
+        }
         "actions.freeze_hold_secs" => cfg.actions.freeze_hold_secs = u(value)?,
         "actions.min_rss_bytes" => cfg.actions.min_rss_bytes = u(value)?,
         "actions.order" => {
@@ -109,8 +113,16 @@ fn set_key(cfg: &mut Config, key: &str, value: &str) -> Result<()> {
         "admit.deny_psi_some" => cfg.admit.deny_psi_some = f(value)?,
         "admit.deny_commit_percent" => cfg.admit.deny_commit_percent = f(value)?,
         "compression.algo" => cfg.compression.algo = value.to_string(),
-        "compression.size_percent" => cfg.compression.size_percent = u(value)? as u32,
-        "compression.max_pool_percent" => cfg.compression.max_pool_percent = u(value)? as u32,
+        "compression.size_percent" => {
+            cfg.compression.size_percent = value
+                .parse::<u32>()
+                .map_err(|_| anyhow::anyhow!("'{value}' is not a number"))?
+        }
+        "compression.max_pool_percent" => {
+            cfg.compression.max_pool_percent = value
+                .parse::<u32>()
+                .map_err(|_| anyhow::anyhow!("'{value}' is not a number"))?
+        }
         "compression.backend" => cfg.compression.backend = parse_backend(value)?,
         "compression.auto_enable" => cfg.compression.auto_enable = b(value)?,
         other => anyhow::bail!("unsupported config key '{other}'"),
@@ -345,4 +357,83 @@ fn apply_profile(_cli: &Cli, cfg: &Config, name: &str, yes: bool, dry_run: bool)
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn enable_args() -> CompressEnableArgs {
+        CompressEnableArgs {
+            backend: BackendArg::Auto,
+            algo: None,
+            size: None,
+            max_pool: None,
+            persist: false,
+            yes: false,
+        }
+    }
+
+    #[test]
+    fn set_key_updates_typed_fields() {
+        let mut cfg = Config::default();
+        set_key(&mut cfg, "general.notify", "no").unwrap();
+        assert!(!cfg.general.notify);
+        set_key(&mut cfg, "ram.kill_min_free_percent", "8.5").unwrap();
+        assert_eq!(cfg.ram.kill_min_free_percent, 8.5);
+        set_key(&mut cfg, "actions.order", "trim,kill").unwrap();
+        assert_eq!(cfg.actions.order, vec![ActionKind::Trim, ActionKind::Kill]);
+        set_key(&mut cfg, "compression.backend", "ZRAM").unwrap();
+        assert_eq!(cfg.compression.backend, CompressionBackend::Zram);
+        set_key(&mut cfg, "compression.auto_enable", "1").unwrap();
+        assert!(cfg.compression.auto_enable);
+        set_key(&mut cfg, "admit.reserve_bytes", "1GB").unwrap();
+        assert_eq!(cfg.admit.reserve_bytes, 1024 * 1024 * 1024);
+    }
+
+    #[test]
+    fn set_key_rejects_invalid_values() {
+        let mut cfg = Config::default();
+        assert!(set_key(&mut cfg, "general.notify", "maybe").is_err());
+        assert!(set_key(&mut cfg, "ram.warn_min_free_percent", "abc").is_err());
+        assert!(set_key(&mut cfg, "actions.order", "trim,nuke").is_err());
+        assert!(set_key(&mut cfg, "compression.backend", "magic").is_err());
+        assert!(set_key(&mut cfg, "unknown.key", "1").is_err());
+    }
+
+    #[test]
+    fn backend_parser_is_case_insensitive() {
+        assert_eq!(parse_backend("AUTO").unwrap(), CompressionBackend::Auto);
+        assert_eq!(parse_backend("zswap").unwrap(), CompressionBackend::Zswap);
+        assert!(parse_backend("zstd").is_err());
+    }
+
+    #[test]
+    fn compress_options_inherit_config_defaults() {
+        let cfg = Config::default();
+        let opts = compress_options(&cfg, &enable_args());
+        assert_eq!(opts.backend, CompressionBackend::Auto);
+        assert_eq!(opts.algo, cfg.compression.algo);
+        assert_eq!(opts.size, format!("{}%", cfg.compression.size_percent));
+        assert_eq!(opts.max_pool_percent, cfg.compression.max_pool_percent);
+        assert!(!opts.persist && !opts.yes);
+    }
+
+    #[test]
+    fn compress_options_accept_overrides() {
+        let cfg = Config::default();
+        let mut args = enable_args();
+        args.backend = BackendArg::Zswap;
+        args.algo = Some("lz4".to_string());
+        args.size = Some("25%".to_string());
+        args.max_pool = Some(10);
+        args.persist = true;
+        args.yes = true;
+        let opts = compress_options(&cfg, &args);
+        assert_eq!(opts.backend, CompressionBackend::Zswap);
+        assert_eq!(opts.algo, "lz4");
+        assert_eq!(opts.size, "25%");
+        assert_eq!(opts.max_pool_percent, 10);
+        assert!(opts.persist && opts.yes);
+    }
 }

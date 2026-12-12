@@ -126,3 +126,25 @@ pub fn limit_app(
 pub fn unlimit_app(_app: &str) -> anyhow::Result<()> {
     anyhow::bail!("limiting already-running processes is supported on Linux only")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn platform_windows_run_requires_a_command() {
+        let opts = LimitOptions {
+            memory: None,
+            cpu_percent: None,
+            swap: None,
+            command: Vec::new(),
+        };
+        assert!(run_limited(&opts).is_err());
+    }
+
+    #[test]
+    fn platform_windows_limit_existing_is_rejected() {
+        assert!(limit_app("app", &[1], Some(1024), None, None).is_err());
+        assert!(unlimit_app("app").is_err());
+    }
+}

@@ -26,6 +26,7 @@ pub enum Command {
     Status(StatusArgs),
     Top(TopArgs),
     Tui(TuiArgs),
+    Tray,
     Clean(CleanArgs),
     Trim(TrimArgs),
     Snooze(TrimArgs),
@@ -360,4 +361,118 @@ pub enum ServiceCmd {
     Status,
     #[command(hide = true)]
     Run,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_core_commands() {
+        let cli =
+            Cli::try_parse_from(["ramster", "status", "--watch", "--interval", "2s"]).unwrap();
+        assert!(matches!(cli.command, Command::Status(_)));
+        assert!(!cli.json);
+        let cli = Cli::try_parse_from(["ramster", "--json", "top", "--limit", "5"]).unwrap();
+        assert!(cli.json);
+        assert!(matches!(cli.command, Command::Top(_)));
+    }
+
+    #[test]
+    fn parses_tray_and_tui() {
+        assert!(matches!(
+            Cli::try_parse_from(["ramster", "tray"]).unwrap().command,
+            Command::Tray
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["ramster", "tui"]).unwrap().command,
+            Command::Tui(_)
+        ));
+    }
+
+    #[test]
+    fn root_requirement_is_explicit() {
+        let root = |args: &[&str]| Cli::try_parse_from(args).unwrap().command.requires_root();
+        assert!(!root(&["ramster", "status"]));
+        assert!(!root(&["ramster", "top"]));
+        assert!(!root(&["ramster", "tui"]));
+        assert!(!root(&["ramster", "tray"]));
+        assert!(!root(&["ramster", "config", "show"]));
+        assert!(!root(&["ramster", "history"]));
+        assert!(root(&["ramster", "clean"]));
+        assert!(root(&["ramster", "freeze", "123"]));
+        assert!(root(&["ramster", "auto"]));
+        assert!(root(&["ramster", "service", "status"]));
+        assert!(root(&["ramster", "compress", "status"]));
+    }
+
+    #[test]
+    fn run_and_admit_keep_arguments_after_separator() {
+        let cli = Cli::try_parse_from([
+            "ramster", "run", "--memory", "4G", "--", "python3", "-c", "print(1)",
+        ])
+        .unwrap();
+        let Command::Run(args) = cli.command else {
+            panic!("expected run");
+        };
+        assert_eq!(args.memory.as_deref(), Some("4G"));
+        assert_eq!(
+            args.command,
+            vec![
+                "python3".to_string(),
+                "-c".to_string(),
+                "print(1)".to_string()
+            ]
+        );
+
+        let cli = Cli::try_parse_from(["ramster", "admit", "--need", "2G"]).unwrap();
+        let Command::Admit(args) = cli.command else {
+            panic!("expected admit");
+        };
+        assert_eq!(args.need.as_deref(), Some("2G"));
+        assert!(args.command.is_empty());
+    }
+
+    #[test]
+    fn global_config_and_system_are_accepted_anywhere() {
+        let cli = Cli::try_parse_from([
+            "ramster",
+            "status",
+            "--system",
+            "--config",
+            "/tmp/ramster.toml",
+        ])
+        .unwrap();
+        assert!(cli.system);
+        assert_eq!(
+            cli.config.unwrap(),
+            std::path::PathBuf::from("/tmp/ramster.toml")
+        );
+    }
+
+    #[test]
+    fn invalid_input_fails_cleanly() {
+        assert!(Cli::try_parse_from(["ramster"]).is_err());
+        assert!(Cli::try_parse_from(["ramster", "unknown"]).is_err());
+        assert!(Cli::try_parse_from(["ramster", "top", "--sort", "nonsense"]).is_err());
+        assert!(Cli::try_parse_from(["ramster", "top", "--limit", "abc"]).is_err());
+        assert!(Cli::try_parse_from(["ramster", "freeze", "--pid", "abc"]).is_err());
+    }
+
+    #[test]
+    fn clean_flags_combine() {
+        let cli = Cli::try_parse_from([
+            "ramster",
+            "clean",
+            "--standby",
+            "--file-cache",
+            "--yes",
+            "--dry-run",
+        ])
+        .unwrap();
+        let Command::Clean(args) = cli.command else {
+            panic!("expected clean");
+        };
+        assert!(args.standby && args.file_cache && args.yes && args.dry_run);
+    }
 }

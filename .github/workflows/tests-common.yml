@@ -1,48 +1,38 @@
-name: CI
+name: tests-common
 
 on:
   push:
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: tests-common-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
-env:
-  CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: "0"
-  RUST_BACKTRACE: "1"
-
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   test:
-    name: Test (${{ matrix.os }})
+    name: common · ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - ubuntu-latest
-          - windows-latest
+        os: [ubuntu-latest, windows-latest]
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: 1
     steps:
       - uses: actions/checkout@v4
-
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
-
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci-${{ matrix.os }}
-          cache-on-failure: true
-
+          shared-key: common-${{ matrix.os }}
       - name: Check formatting
         if: matrix.os == 'ubuntu-latest'
         run: cargo fmt --all -- --check
-
-      - name: Run tests
-        run: cargo test --all-targets
+      - name: Run common tests
+        run: cargo test --all-targets -- --skip platform_linux --skip platform_windows

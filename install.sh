@@ -79,6 +79,43 @@ if [[ "$installed" != true ]]; then
     install -Dm755 "$TMP_DIR/ramster" /usr/local/bin/ramster
 fi
 
+BIN_PATH="$(command -v ramster || true)"
+if [[ -z "$BIN_PATH" ]]; then
+    echo "ramster binary was not found after installation."
+    exit 1
+fi
+
+ICON_DIR="/usr/share/icons/hicolor/256x256/apps"
+mkdir -p "$ICON_DIR"
+if curl -fsSL "${RAW_BASE}/assets/ramster.png" -o "${ICON_DIR}/ramster.png" 2>/dev/null; then
+    chmod 644 "${ICON_DIR}/ramster.png"
+    gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
+fi
+
+cat > /usr/share/applications/ramster.desktop <<EOF
+[Desktop Entry]
+Type=Application
+Name=ramster
+Comment=RAM manager and early-OOM guard
+Exec=${BIN_PATH} tui
+Icon=ramster
+Terminal=true
+Categories=System;Utility;
+EOF
+
+cat > /etc/xdg/autostart/ramster-tray.desktop <<EOF
+[Desktop Entry]
+Type=Application
+Name=ramster tray
+Comment=RAM guard tray icon
+Exec=${BIN_PATH} tray
+Icon=ramster
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+EOF
+chmod 644 /usr/share/applications/ramster.desktop /etc/xdg/autostart/ramster-tray.desktop
+
 if [[ ! -f /etc/ramster/config.toml ]]; then
     ramster config init --system || true
 fi

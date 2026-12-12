@@ -9,12 +9,7 @@ pub fn install(system: bool) -> Result<()> {
             std::fs::create_dir_all(parent)?;
         }
         let exe = std::env::current_exe().context("cannot resolve current executable")?;
-        let mode = if system { " --system" } else { "" };
-        let unit = format!(
-            "[Unit]\nDescription=ramster memory guard\nAfter=graphical-session.target\nStartLimitIntervalSec=300\nStartLimitBurst=5\n\n[Service]\nType=simple\nExecStart=\"{}\" auto{}\nRestart=on-failure\nRestartSec=5s\nLimitMEMLOCK=64M\n\n[Install]\nWantedBy=default.target\n",
-            exe.display(),
-            mode
-        );
+        let unit = unit_text(&exe, system);
         std::fs::write(&path, unit)?;
         systemctl(system, &["daemon-reload"]);
         systemctl(system, &["enable", "--now", "ramster.service"]);
@@ -115,6 +110,19 @@ pub fn run_dispatcher() -> Result<()> {
     {
         anyhow::bail!("service run is a Windows-only entry point")
     }
+}
+
+#[cfg(target_os = "linux")]
+fn unit_text(exe: &std::path::Path, system: bool) -> String {
+    let executable = exe
+        .display()
+        .to_string()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    let mode = if system { " --system" } else { "" };
+    format!(
+        "[Unit]\nDescription=ramster memory guard\nAfter=graphical-session.target\nStartLimitIntervalSec=300\nStartLimitBurst=5\n\n[Service]\nType=simple\nExecStart=\"{executable}\" auto{mode}\nRestart=on-failure\nRestartSec=5s\nLimitMEMLOCK=64M\n\n[Install]\nWantedBy=default.target\n"
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -301,4 +309,37 @@ fn ramster_service_main(_arguments: Vec<std::ffi::OsString>) {
         wait_hint: Duration::default(),
         process_id: None,
     });
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn platform_linux_service_unit_is_valid() {
+        let unit = unit_text(Path::new("/usr/bin/ramster"), true);
+        assert!(unit.contains("ExecStart=\"/usr/bin/ramster\" auto --system"));
+        assert!(unit.contains("Restart=on-failure"));
+        assert!(unit.contains("WantedBy=default.target"));
+        let user = unit_text(Path::new("/usr/bin/ramster"), false);
+        assert!(user.contains("auto\n"));
+    }
+
+    #[test]
+    fn platform_linux_service_unit_escapes_quotes() {
+        let unit = unit_text(Path::new("/tmp/a\"b/ramster"), false);
+        assert!(unit.contains(r#"ExecStart="/tmp/a\"b/ramster" auto"#));
+        assert!(!unit.contains("ExecStart=\"/tmp/a\"b/ramster\""));
+    }
+
+    #[test]
+    fn platform_linux_unit_paths_are_fixed() {
+        assert_eq!(
+            unit_path(true),
+            PathBuf::from("/etc/systemd/system/ramster.service")
+        );
+        let user = unit_path(false);
+        assert!(user.ends_with(".config/systemd/user/ramster.service"));
+    }
 }

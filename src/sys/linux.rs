@@ -385,3 +385,42 @@ pub fn unlimit_app(app: &str) -> anyhow::Result<()> {
 pub fn sleep_ms(ms: u64) {
     std::thread::sleep(Duration::from_millis(ms));
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn platform_linux_elevation_matches_euid() {
+        let expected = unsafe { libc::geteuid() == 0 };
+        assert_eq!(is_elevated(), expected);
+    }
+
+    #[test]
+    fn platform_linux_snapshot_is_sane() {
+        let snap = snapshot(&Config::default()).unwrap();
+        assert!(snap.ram.total > 0);
+        assert!(snap.ram.free <= snap.ram.total);
+        assert!(snap.ram_available > 0);
+        assert!(!snap.compression.detail.is_empty());
+    }
+
+    #[test]
+    fn platform_linux_current_process_is_enriched() {
+        let pid = std::process::id();
+        let proc = crate::sys::process_by_pid(pid).unwrap().unwrap();
+        assert_eq!(proc.pid, pid);
+        assert!(proc.start_time > 0);
+        if let Some(cgroup) = proc.cgroup {
+            assert!(cgroup.starts_with('/'));
+        }
+    }
+
+    #[test]
+    fn platform_linux_protected_list_covers_desktop() {
+        let list = default_protected();
+        assert!(list.contains(&"systemd"));
+        assert!(list.contains(&"gnome-shell"));
+        assert!(list.contains(&"sshd"));
+    }
+}

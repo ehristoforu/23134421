@@ -485,3 +485,300 @@ mod tests {
         assert!(scoped.matches(&proc("firefox")));
     }
 }
+
+#[cfg(test)]
+mod extended_tests {
+    use super::*;
+    use crate::model::{KillSignal, PsiReading, Usage};
+    use std::collections::{HashMap, HashSet};
+
+    fn proc(name: &str, pid: u32, rss: u64) -> ProcInfo {
+        ProcInfo {
+            pid,
+            ppid: None,
+            name: name.to_string(),
+            exe: Some(format!("/usr/bin/{name}")),
+            cmdline: format!("/usr/bin/{name} --type=renderer"),
+            user: None,
+            rss,
+            virtual_mem: rss,
+            cpu_usage: 0.0,
+            start_time: 100,
+            oom_score: Some(rss as i64 / 1024),
+            cgroup: Some(format!("/user.slice/{name}.slice")),
+            status: "Run".to_string(),
+        }
+    }
+
+    fn snap_ram(free: u64, total: u64) -> Snapshot {
+        Snapshot {
+            ram: Usage { free, total },
+            ..Snapshot::default()
+        }
+    }
+
+    fn healthy() -> Snapshot {
+        Snapshot {
+            ram: Usage {
+                free: 6_000,
+                total: 10_000,
+            },
+            psi: Some(PsiReading {
+                some_avg10: 1.0,
+                full_avg10: 0.5,
+                ..PsiReading::default()
+            }),
+            ..Snapshot::default()
+        }
+    }
+
+    #[test]
+    fn ram_critical_requires_swap_gates() {
+        let cfg = Config::default();
+        let mut snap = snap_ram(50, 10_000);
+        snap.swap = Some(Usage {
+            free: 100,
+            total: 1000,
+        });
+        assert!(ram_kill_breach(&cfg, &snap).is_some());
+        assert!(!swap_gates_met(&cfg, &snap));
+        assert!(is_critical(&cfg, &snap).is_none());
+
+        snap.swap = Some(Usage {
+            free: 1,
+            total: 1000,
+        });
+        assert!(is_critical(&cfg, &snap).is_some());
+    }
+
+    #[test]
+    fn no_swap_means_gate_is_open() {
+        let cfg = Config::default();
+        let snap = snap_ram(50, 10_000);
+        assert!(is_critical(&cfg, &snap).is_some());
+    }
+
+    #[test]
+    fn psi_kill_latches_and_cools_down() {
+        let cfg = Config::default();
+        let mut snap = healthy();
+        snap.psi = Some(PsiReading {
+            some_avg10: 95.0,
+            ..PsiReading::default()
+        });
+        let mut state = PolicyState::default();
+        assert!(matches!(
+            evaluate(&cfg, &snap, &mut state, 1_000),
+            Decision::Critical(_)
+        ));
+        state.psi_kill_latched = true;
+        state.last_kill_ms = 1_000;
+        assert!(!matches!(
+            evaluate(&cfg, &snap, &mut state, 2_000),
+            Decision::Critical(_)
+        ));
+        assert!(matches!(
+            evaluate(
+                &cfg,
+                &snap,
+                &mut state,
+                1_000 + cfg.psi.kill_cooldown_ms as i64 + 1
+            ),
+            Decision::Critical(_)
+        ));
+    }
+
+    #[test]
+    fn psi_warn_resets_below_threshold() {
+        let cfg = Config::default();
+        let mut state = PolicyState {
+            psi_warn_latched: true,
+            ..PolicyState::default()
+        };
+        let mut snap = healthy();
+        snap.psi = Some(PsiReading {
+            some_avg10: cfg.psi.warn_reset_percent - 1.0,
+            ..PsiReading::default()
+        });
+        update_psi_latches(&cfg, &snap, &mut state, 0);
+        assert!(!state.psi_warn_latched);
+    }
+
+    #[test]
+    fn warning_is_throttled() {
+        let cfg = Config::default();
+        let snap = snap_ram(1_200, 10_000);
+        let mut state = PolicyState::default();
+        assert!(matches!(
+            evaluate(&cfg, &snap, &mut state, 100_000),
+            Decision::Warn(_)
+        ));
+        assert!(matches!(
+            evaluate(&cfg, &snap, &mut state, 110_000),
+            Decision::Normal
+        ));
+        assert!(matches!(
+            evaluate(&cfg, &snap, &mut state, 131_000),
+            Decision::Warn(_)
+        ));
+    }
+
+    #[test]
+    fn commit_pressure_is_critical() {
+        let cfg = Config::default();
+        let mut snap = healthy();
+        snap.commit = Some(Usage {
+            free: 1,
+            total: 100,
+        });
+        assert!(is_critical(&cfg, &snap).is_some());
+    }
+
+    #[test]
+    fn target_bytes_uses_configured_threshold() {
+        let mut cfg = Config::default();
+        cfg.ram.kill_min_free_percent = 10.0;
+        cfg.ram.warn_min_free_percent = 15.0;
+        cfg.ram.kill_min_free_bytes = None;
+        cfg.ram.warn_min_free_bytes = None;
+        let snap = snap_ram(20, 1000);
+        let breach = Breach {
+            metric: Metric::Ram,
+            observed: 20.0,
+            threshold: 10.0,
+            unit: Unit::Percent,
+            signal: None,
+        };
+        assert_eq!(target_bytes(&cfg, &snap, &breach), 80);
+        cfg.actions.kill_until = crate::model::KillUntil::WarnThreshold;
+        assert_eq!(target_bytes(&cfg, &snap, &breach), 130);
+    }
+
+    #[test]
+    fn protect_fails_closed_for_scoped_patterns() {
+        let matcher = Matcher::new(&["@[/system.slice]@ systemd".to_string()]).unwrap();
+        let mut proc = proc("systemd", 1, 100);
+        proc.cgroup = None;
+        assert!(!matcher.matches(&proc));
+        proc.cgroup = Some("/system.slice".to_string());
+        assert!(matcher.matches(&proc));
+    }
+
+    #[test]
+    fn protected_names_include_self_guard() {
+        let cfg = Config::default();
+        let protect = protect_matcher(&cfg).unwrap();
+        assert!(is_protected(&protect, &proc("ramster", 99, 1)));
+        assert!(is_protected(&protect, &proc("lsass.exe", 5, 1)));
+        assert!(!is_protected(&protect, &proc("firefox", 7, 1)));
+    }
+
+    #[test]
+    fn kill_candidates_skip_protected_and_self() {
+        let cfg = Config::default();
+        let protect = protect_matcher(&cfg).unwrap();
+        let targets = Matcher::new(&["firefox".to_string()]).unwrap();
+        let mut protected = proc("firefox", 11, 500);
+        protected.name = "systemd".to_string();
+        let mut zombie = proc("firefox", 12, 500);
+        zombie.status = "Zombie".to_string();
+        let procs = vec![
+            proc("firefox", 21, 100),
+            proc("firefox", 22, 900),
+            protected,
+            zombie,
+            proc("other", 23, 900),
+        ];
+        let out = kill_candidates(&cfg, &procs, &protect, &targets, false, &HashMap::new());
+        let pids: Vec<u32> = out.iter().map(|p| p.pid).collect();
+        assert_eq!(pids, vec![22, 21]);
+        assert!(!pids.contains(&std::process::id()));
+    }
+
+    #[test]
+    fn dangerous_mode_ranks_by_growth() {
+        let cfg = Config::default();
+        let protect = protect_matcher(&cfg).unwrap();
+        let targets = Matcher::new(&[]).unwrap();
+        let mut growth = HashMap::new();
+        growth.insert(31u32, 10_000.0);
+        growth.insert(32u32, 100.0);
+        let procs = vec![proc("a", 31, 1_000), proc("b", 32, 5_000)];
+        let out = kill_candidates(&cfg, &procs, &protect, &targets, true, &growth);
+        assert_eq!(out[0].pid, 31);
+    }
+
+    #[test]
+    fn outside_targets_are_rejected_by_default() {
+        let cfg = Config::default();
+        let protect = protect_matcher(&cfg).unwrap();
+        let targets = Matcher::new(&["firefox".to_string()]).unwrap();
+        let procs = vec![proc("other", 41, 100)];
+        assert!(
+            kill_candidates(&cfg, &procs, &protect, &targets, false, &HashMap::new()).is_empty()
+        );
+        let mut relaxed = cfg.clone();
+        relaxed.actions.allow_kill_outside_targets = true;
+        assert_eq!(
+            kill_candidates(&relaxed, &procs, &protect, &targets, false, &HashMap::new()).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn freeze_picks_largest_idle_process() {
+        let mut cfg = Config::default();
+        cfg.actions.min_rss_bytes = 100;
+        let protect = protect_matcher(&cfg).unwrap();
+        let mut busy = proc("busy", 51, 10_000);
+        busy.cpu_usage = 90.0;
+        let procs = vec![proc("small", 52, 200), proc("large", 53, 900), busy];
+        let chosen = freeze_candidate(&cfg, &procs, &protect, &HashSet::new()).unwrap();
+        assert_eq!(chosen.pid, 53);
+        let frozen = HashSet::from([freeze_key(&chosen)]);
+        assert_ne!(
+            freeze_candidate(&cfg, &procs, &protect, &frozen)
+                .unwrap()
+                .pid,
+            53
+        );
+    }
+
+    #[test]
+    fn trim_candidates_are_sorted_and_capped() {
+        let mut cfg = Config::default();
+        cfg.actions.min_rss_bytes = 0;
+        let protect = protect_matcher(&cfg).unwrap();
+        let procs: Vec<ProcInfo> = (0..12)
+            .map(|index| proc(&format!("app{index}"), 100 + index, index as u64 * 10 + 10))
+            .collect();
+        let out = trim_candidates(&cfg, &procs, &protect);
+        assert_eq!(out.len(), 8);
+        assert!(out.windows(2).all(|pair| pair[0].rss >= pair[1].rss));
+    }
+
+    #[test]
+    fn verdict_mapping_is_total() {
+        assert_eq!(verdict_of(Decision::Normal), Verdict::Normal);
+        let warn = Decision::Warn(Breach {
+            metric: Metric::Ram,
+            observed: 1.0,
+            threshold: 10.0,
+            unit: Unit::Percent,
+            signal: None,
+        });
+        assert_eq!(verdict_of(warn), Verdict::Warn);
+    }
+
+    #[test]
+    fn invalid_regex_is_reported() {
+        assert!(Matcher::new(&["/(unclosed/".to_string()]).is_err());
+    }
+
+    #[test]
+    fn kill_signal_is_copy_and_stable() {
+        let signal = KillSignal::Term;
+        assert_eq!(signal, KillSignal::Term);
+        assert_ne!(signal, KillSignal::Kill);
+    }
+}

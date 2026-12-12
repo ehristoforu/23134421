@@ -84,3 +84,37 @@ pub fn history(cli: &Cli, cfg: &Config, args: &HistoryArgs) -> Result<()> {
     output::history(&entries, cli.json);
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn proc(pid: u32, rss: u64) -> ProcInfo {
+        ProcInfo {
+            pid,
+            ppid: None,
+            name: format!("p{pid}"),
+            exe: None,
+            cmdline: String::new(),
+            user: None,
+            rss,
+            virtual_mem: 0,
+            cpu_usage: 0.0,
+            start_time: 1,
+            oom_score: None,
+            cgroup: None,
+            status: "Run".to_string(),
+        }
+    }
+
+    #[test]
+    fn growth_map_ignores_new_and_shrinking_processes() {
+        let first = vec![proc(1, 100), proc(2, 500), proc(3, 50)];
+        let second = vec![proc(1, 150), proc(2, 400), proc(4, 999)];
+        let growth = growth_map(&first, &second);
+        assert_eq!(growth.get(&1), Some(&50.0));
+        assert_eq!(growth.get(&2), Some(&0.0));
+        assert!(!growth.contains_key(&3));
+        assert!(!growth.contains_key(&4));
+    }
+}

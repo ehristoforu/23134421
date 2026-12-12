@@ -83,3 +83,28 @@ pub fn resume_process(handle: HANDLE) -> i32 {
         None => STATUS_PROCEDURE_NOT_FOUND,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn platform_windows_status_helpers_are_consistent() {
+        assert!(is_success(0));
+        assert!(is_success(1));
+        assert!(!is_success(-1));
+        assert!(!is_success(STATUS_PROCEDURE_NOT_FOUND));
+        assert_eq!(
+            status_text(STATUS_PROCEDURE_NOT_FOUND),
+            "NTSTATUS 0xC000007A"
+        );
+    }
+
+    #[test]
+    fn platform_windows_information_classes_match_phnt() {
+        assert_eq!(SYSTEM_MEMORY_LIST_INFORMATION, 0x50);
+        assert_eq!(SYSTEM_FILE_CACHE_INFORMATION_EX, 0x51);
+        assert_eq!(SYSTEM_COMBINE_PHYSICAL_MEMORY_INFORMATION, 0x82);
+        assert_eq!(SYSTEM_REGISTRY_RECONCILIATION_INFORMATION, 0x9B);
+    }
+}

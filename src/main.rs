@@ -9,6 +9,7 @@ mod output;
 mod policy;
 mod service;
 mod sys;
+mod tray;
 mod tui;
 
 use anyhow::Result;
@@ -51,7 +52,8 @@ fn run(cli: &Cli) -> Result<i32> {
     match &cli.command {
         Command::Status(args) => cmd::observe::status(cli, &cfg, args)?,
         Command::Top(args) => cmd::observe::top(cli, &cfg, args)?,
-        Command::Tui(args) => tui::run(&cfg, args)?,
+        Command::Tui(args) => tui::run(&cfg, args, cli.config.clone(), cli.system)?,
+        Command::Tray => tray::run(&cfg)?,
         Command::Clean(args) => cmd::act::clean(cli, &cfg, args)?,
         Command::Trim(args) => cmd::act::trim(cli, &cfg, args)?,
         Command::Snooze(args) => {

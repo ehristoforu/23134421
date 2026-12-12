@@ -67,6 +67,23 @@ if (-not (Test-Path (Join-Path $env:ProgramData "ramster\config.toml"))) {
 & $exe service start
 Start-Sleep -Seconds 2
 
+$runKey = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Run"
+$trayCommand = '"{0}" tray' -f $exe
+Set-ItemProperty -Path $runKey -Name "ramster-tray" -Value $trayCommand
+Start-Process -FilePath $exe -ArgumentList "tray" -WindowStyle Hidden
+
+try {
+    $startMenu = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\ramster.lnk"
+    $shell = New-Object -ComObject WScript.Shell
+    $shortcut = $shell.CreateShortcut($startMenu)
+    $shortcut.TargetPath = $exe
+    $shortcut.IconLocation = $exe
+    $shortcut.Description = "ramster memory guard"
+    $shortcut.Save()
+} catch {
+    Write-Host "Start Menu shortcut skipped: $($_.Exception.Message)"
+}
+
 Write-Host ""
 Write-Host "ramster $($release.tag_name) installed to $installDir"
 Get-Service -Name "ramster" | Format-Table -AutoSize

@@ -509,3 +509,51 @@ pub fn run_once(cfg: Config, dry_run: bool) -> Result<TickReport> {
     let mut engine = Engine::new(cfg, dry_run)?;
     engine.tick()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn breach_text_formats_percent_and_bytes() {
+        let percent = Breach {
+            metric: Metric::Ram,
+            observed: 9.5,
+            threshold: 10.0,
+            unit: Unit::Percent,
+            signal: None,
+        };
+        assert_eq!(breach_text(&percent), "RAM at 9.5% (threshold 10.0%)");
+        let bytes = Breach {
+            metric: Metric::Psi,
+            observed: 512.0 * 1024.0 * 1024.0,
+            threshold: 1024.0 * 1024.0 * 1024.0,
+            unit: Unit::Bytes,
+            signal: None,
+        };
+        assert_eq!(
+            breach_text(&bytes),
+            "PSI free 512.0 MiB (threshold 1.00 GiB)"
+        );
+    }
+
+    #[test]
+    fn breach_text_covers_every_metric() {
+        for (metric, label) in [
+            (Metric::Ram, "RAM"),
+            (Metric::Swap, "swap"),
+            (Metric::Zram, "zram"),
+            (Metric::Psi, "PSI"),
+            (Metric::Commit, "commit"),
+        ] {
+            let breach = Breach {
+                metric,
+                observed: 1.0,
+                threshold: 2.0,
+                unit: Unit::Percent,
+                signal: None,
+            };
+            assert!(breach_text(&breach).starts_with(label));
+        }
+    }
+}

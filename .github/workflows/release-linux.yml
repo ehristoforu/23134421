@@ -83,17 +83,31 @@ jobs:
           mkdir -p "dist/$PKG/usr/bin"
           mkdir -p "dist/$PKG/usr/share/doc/ramster"
           mkdir -p "dist/$PKG/usr/share/applications"
+          mkdir -p "dist/$PKG/usr/share/icons/hicolor/256x256/apps"
+          mkdir -p "dist/$PKG/etc/xdg/autostart"
           install -Dm755 target/release/ramster "dist/$PKG/usr/bin/ramster"
           install -Dm644 README.md "dist/$PKG/usr/share/doc/ramster/README.md"
+          install -Dm644 assets/ramster.png "dist/$PKG/usr/share/icons/hicolor/256x256/apps/ramster.png"
           cat > "dist/$PKG/usr/share/applications/ramster.desktop" <<'EOF'
           [Desktop Entry]
           Type=Application
           Name=ramster
           Comment=RAM manager and early-OOM guard
-          Exec=ramster
-          Icon=utilities-system-monitor
+          Exec=ramster tui
+          Icon=ramster
           Terminal=true
           Categories=System;Utility;
+          EOF
+          cat > "dist/$PKG/etc/xdg/autostart/ramster-tray.desktop" <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=ramster tray
+          Comment=RAM guard tray icon
+          Exec=ramster tray
+          Icon=ramster
+          Terminal=false
+          NoDisplay=true
+          X-GNOME-Autostart-enabled=true
           EOF
           SIZE=$(du -sk "dist/$PKG/usr" | cut -f1)
           cat > "dist/$PKG/DEBIAN/control" <<EOF
@@ -125,6 +139,7 @@ jobs:
           mkdir -p "$APPDIR/usr/bin"
           mkdir -p "$APPDIR/usr/share/doc/ramster"
           mkdir -p "$APPDIR/usr/share/applications"
+          mkdir -p "$APPDIR/usr/share/icons/hicolor/256x256/apps"
           install -Dm755 target/release/ramster "$APPDIR/usr/bin/ramster"
           install -Dm644 README.md "$APPDIR/usr/share/doc/ramster/README.md"
           cat > "$APPDIR/ramster.desktop" <<'EOF'
@@ -132,40 +147,14 @@ jobs:
           Type=Application
           Name=ramster
           Comment=RAM manager and early-OOM guard
-          Exec=ramster
+          Exec=ramster tui
           Icon=ramster
           Terminal=true
           Categories=System;Utility;
           EOF
           cp "$APPDIR/ramster.desktop" "$APPDIR/usr/share/applications/ramster.desktop"
-          python3 - "$APPDIR/ramster.png" <<'PY'
-          import struct
-          import sys
-          import zlib
-
-          path = sys.argv[1]
-          width = height = 256
-          raw = bytearray()
-          for y in range(height):
-              raw.append(0)
-              for x in range(width):
-                  raw.extend((22 + x // 4, 88 + y // 4, 190, 255))
-
-          def chunk(kind, data):
-              return (
-                  struct.pack(">I", len(data))
-                  + kind
-                  + data
-                  + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
-              )
-
-          png = b"\x89PNG\r\n\x1a\n"
-          png += chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
-          png += chunk(b"IDAT", zlib.compress(bytes(raw), 9))
-          png += chunk(b"IEND", b"")
-          with open(path, "wb") as handle:
-              handle.write(png)
-          PY
+          install -Dm644 assets/ramster.png "$APPDIR/ramster.png"
+          install -Dm644 assets/ramster.png "$APPDIR/usr/share/icons/hicolor/256x256/apps/ramster.png"
           cp "$APPDIR/ramster.png" "$APPDIR/.DirIcon"
           cat > "$APPDIR/AppRun" <<'EOF'
           #!/bin/sh

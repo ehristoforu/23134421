@@ -169,3 +169,46 @@ mod tests {
         assert_eq!(sanitize_name(""), "app");
     }
 }
+
+#[cfg(test)]
+mod extended_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn sanitize_removes_traversal_and_unicode() {
+        assert_eq!(sanitize_name("../../etc/passwd"), "______etc_passwd");
+        assert_eq!(sanitize_name("app name"), "app_name");
+        assert!(sanitize_name("приложение").chars().all(|c| c == '_'));
+        assert_eq!(sanitize_name("--"), "--");
+        assert_eq!(sanitize_name(""), "app");
+    }
+
+    #[test]
+    fn limit_base_is_under_cgroup_root() {
+        let base = limit_base();
+        assert!(base.starts_with(CGROUP_ROOT));
+        assert!(base.ends_with("ramster"));
+        assert!(!base.to_string_lossy().contains(".."));
+    }
+
+    #[test]
+    fn cgroup_io_helpers_fail_closed_on_missing_paths() {
+        let missing = Path::new("/definitely/not/a/cgroup");
+        assert!(read_u64(&missing.join("memory.current")).is_err());
+        assert!(!is_frozen(missing));
+        assert!(pids_in_cgroup(missing).is_empty());
+    }
+
+    #[test]
+    fn read_u64_supports_max_keyword() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("value");
+        fs::write(&path, "max\n").unwrap();
+        assert_eq!(read_u64(&path).unwrap(), u64::MAX);
+        fs::write(&path, "123\n").unwrap();
+        assert_eq!(read_u64(&path).unwrap(), 123);
+        fs::write(&path, "not-a-number").unwrap();
+        assert!(read_u64(&path).is_err());
+    }
+}
