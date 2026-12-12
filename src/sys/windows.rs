@@ -96,6 +96,10 @@ pub fn compression_enable(
     _cfg: &Config,
     _opts: &CompressOptions,
 ) -> anyhow::Result<CompressionState> {
+    let state = compression_status()?;
+    if state.enabled {
+        return Ok(state);
+    }
     if !is_elevated() {
         anyhow::bail!("changing memory compression requires Administrator");
     }

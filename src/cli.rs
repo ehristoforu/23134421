@@ -25,6 +25,7 @@ pub struct Cli {
 pub enum Command {
     Status(StatusArgs),
     Top(TopArgs),
+    Tui(TuiArgs),
     Clean(CleanArgs),
     Trim(TrimArgs),
     Snooze(TrimArgs),
@@ -94,6 +95,12 @@ impl Command {
 pub struct StatusArgs {
     #[arg(long)]
     pub watch: bool,
+    #[arg(long)]
+    pub interval: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct TuiArgs {
     #[arg(long)]
     pub interval: Option<String>,
 }

@@ -76,6 +76,7 @@ sudo ramster service status --system
 ```
 ramster status [--watch] [--interval 1s]
 ramster top [--limit 15] [--sort rss|growth|cpu]
+ramster tui [--interval 1s]
 ramster clean [--working-sets] [--system-working-sets] [--standby] [--modified]
               [--file-cache] [--registry] [--combine] [--caches] [--slab] [--all]
               [--compact] [--yes] [--dry-run]
@@ -180,7 +181,9 @@ sudo ramster compress enable --backend zswap --max-pool 20 --persist
 sudo ramster compress disable --yes
 ```
 
-zram создаётся как `/dev/zram0`, форматируется `mkswap` и включается `swapon`. `--persist` пишет systemd unit. zswap настраивается через sysfs. Не включайте zram и zswap одновременно.
+`ramster` не трогает уже активные внешние zram/zswap: если сжатие настроено дистрибутивом, `auto` использует его как есть, а не перезаписывает. Свои zram-устройства и systemd unit он создаёт отдельно и отключает только их. Если zram уже активен, `compress enable` не делает `swapoff` и не сбрасывает чужое устройство.
+
+Для нового zram выбирается свободный `/dev/zramN`; `--persist` пишет unit с этим устройством. zswap настраивается через sysfs. Не включайте zram и zswap одновременно.
 
 Windows:
 
@@ -203,6 +206,15 @@ ramster unlimit firefox
 ```
 
 Windows `run` использует Job Object. `limit` для уже запущенных процессов на Windows не поддерживается и возвращает явную ошибку.
+
+### TUI
+
+```bash
+ramster tui
+ramster tui --interval 500ms
+```
+
+Полноэкранный лёгкий дашборд: RAM/swap/zram/PSI/commit, топ процессов и пиксельный маскот. Клавиши: `q` — выход, `r` — обновить. TUI только читает состояние и не требует root.
 
 ### Protect и bloat
 
