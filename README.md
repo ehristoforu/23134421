@@ -4,6 +4,22 @@
 
 `ramster` следит за свободной RAM, swap/zram, PSI (Linux) и commit charge (Windows), освобождает рабочие наборы, замораживает фоновые приложения, безопасно завершает прожорливые процессы и умеет включать сжатие памяти.
 
+## Установка одной командой
+
+Linux:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ehristoforu/23134421/main/install.sh | sudo bash
+```
+
+Windows PowerShell от имени администратора:
+
+```powershell
+irm https://raw.githubusercontent.com/ehristoforu/23134421/main/install.ps1 | iex
+```
+
+Установщик скачивает последний релиз, ставит бинарник, включает системный сервис и запускает авто-режим. Linux-установщик использует `.deb` на Debian/Ubuntu и raw-бинарник на остальных системах.
+
 ## Сборка
 
 ```bash
@@ -33,20 +49,27 @@ cargo build --release --no-default-features
 ## Быстрый старт
 
 ```bash
-ramster status
-ramster top --limit 15
-ramster clean --dry-run
-ramster guard --once
-ramster guard
+sudo ramster auto
 ```
 
-`guard` — foreground-демон. Для автозапуска:
+`auto` — основной режим: проверяет RAM/swap/zram/PSI/commit, при необходимости включает сжатие, освобождает память, замораживает фоновые приложения, убивает опасные процессы и размораживает приложения после стабилизации. `guard` оставлен как алиас.
+
+Разовый прогон и диагностика:
 
 ```bash
-ramster service install            # пользовательский systemd / Windows service
-ramster service install --system   # системный режим, нужен root/admin
-ramster service status
+sudo ramster auto --once
+sudo ramster status
+sudo ramster top --limit 15
 ```
+
+Для автозапуска:
+
+```bash
+sudo ramster service install --system
+sudo ramster service status --system
+```
+
+На Windows запускайте из терминала Administrator. Команды, меняющие память или процессы, по умолчанию требуют root/Administrator.
 
 ## Команды
 
@@ -64,6 +87,7 @@ ramster undo
 ramster kill <pid|name> [--tree] [--signal term|kill] [--yes] [--dry-run]
 ramster kill --dangerous [--top N] [--yes] [--dry-run]
 ramster kill --bloat [--yes] [--dry-run]
+ramster auto [--once] [--dry-run] [--profile safe|balanced|aggressive]
 ramster guard [--once] [--dry-run] [--profile safe|balanced|aggressive]
 ramster admit [--need 2G] [--] <command...>
 ramster compress status
@@ -266,6 +290,7 @@ algo = "zstd"
 size_percent = 50
 max_pool_percent = 20
 resident_limit_percent = 0
+auto_enable = true
 
 [admit]
 reserve_percent = 10

@@ -31,6 +31,7 @@ pub enum Command {
     Freeze(FreezeArgs),
     Thaw(ThawArgs),
     Kill(KillArgs),
+    Auto(GuardArgs),
     Guard(GuardArgs),
     Admit(AdmitArgs),
     Compress {
@@ -62,6 +63,31 @@ pub enum Command {
         #[command(subcommand)]
         command: ServiceCmd,
     },
+}
+
+impl Command {
+    pub fn requires_root(&self) -> bool {
+        matches!(
+            self,
+            Command::Clean(_)
+                | Command::Trim(_)
+                | Command::Snooze(_)
+                | Command::Freeze(_)
+                | Command::Thaw(_)
+                | Command::Kill(_)
+                | Command::Auto(_)
+                | Command::Guard(_)
+                | Command::Compress { .. }
+                | Command::Protect { .. }
+                | Command::Bloat { .. }
+                | Command::Undo
+                | Command::Run(_)
+                | Command::Limit(_)
+                | Command::Unlimit(_)
+                | Command::Profile { .. }
+                | Command::Service { .. }
+        )
+    }
 }
 
 #[derive(Debug, Args)]

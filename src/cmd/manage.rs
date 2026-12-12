@@ -112,6 +112,7 @@ fn set_key(cfg: &mut Config, key: &str, value: &str) -> Result<()> {
         "compression.size_percent" => cfg.compression.size_percent = u(value)? as u32,
         "compression.max_pool_percent" => cfg.compression.max_pool_percent = u(value)? as u32,
         "compression.backend" => cfg.compression.backend = parse_backend(value)?,
+        "compression.auto_enable" => cfg.compression.auto_enable = b(value)?,
         other => anyhow::bail!("unsupported config key '{other}'"),
     }
     Ok(())

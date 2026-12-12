@@ -25,6 +25,29 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(cfg: Config, dry_run: bool) -> Result<Self> {
+        if cfg.compression.auto_enable && !dry_run {
+            match sys::compression_status() {
+                Ok(state) if state.enabled => {}
+                Ok(_) => {
+                    let opts = crate::model::CompressOptions {
+                        backend: cfg.compression.backend,
+                        algo: cfg.compression.algo.clone(),
+                        size: format!("{}%", cfg.compression.size_percent),
+                        max_pool_percent: cfg.compression.max_pool_percent,
+                        persist: false,
+                        yes: true,
+                    };
+                    match sys::compression_enable(&cfg, &opts) {
+                        Ok(state) => eprintln!(
+                            "ramster: compression enabled: {}",
+                            state.backend.as_deref().unwrap_or("unknown")
+                        ),
+                        Err(error) => eprintln!("ramster: compression unavailable: {error:#}"),
+                    }
+                }
+                Err(error) => eprintln!("ramster: compression status failed: {error:#}"),
+            }
+        }
         let protect = policy::protect_matcher(&cfg)?;
         let kill_targets = policy::kill_matcher(&cfg)?;
         let history = HistoryLog::new(&cfg)?;

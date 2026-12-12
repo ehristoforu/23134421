@@ -40,6 +40,12 @@ fn run(cli: &Cli) -> Result<i32> {
         return Ok(0);
     }
 
+    if cli.command.requires_root() && !sys::is_elevated() {
+        anyhow::bail!(
+            "root/Administrator privileges required; run with sudo or from an elevated terminal"
+        );
+    }
+
     let cfg = Config::load(cli.config.clone(), cli.system)?;
     match &cli.command {
         Command::Status(args) => cmd::observe::status(cli, &cfg, args)?,
@@ -54,7 +60,7 @@ fn run(cli: &Cli) -> Result<i32> {
         Command::Freeze(args) => cmd::act::freeze(cli, &cfg, args)?,
         Command::Thaw(args) => cmd::act::thaw(cli, &cfg, args)?,
         Command::Kill(args) => cmd::act::kill(cli, &cfg, args)?,
-        Command::Guard(args) => cmd::guard::guard(cli, &cfg, args)?,
+        Command::Auto(args) | Command::Guard(args) => cmd::guard::guard(cli, &cfg, args)?,
         Command::Admit(args) => return cmd::guard::admit(cli, &cfg, args),
         Command::Compress { command } => cmd::manage::compress(cli, &cfg, command)?,
         Command::Config { .. } => {}

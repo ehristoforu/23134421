@@ -62,6 +62,14 @@ jobs:
       - name: Build release binary
         run: cargo build --release
 
+      - name: Stage standalone binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp target/release/ramster dist/ramster-linux-x86_64
+          chmod +x dist/ramster-linux-x86_64
+
       - name: Build deb package
         shell: bash
         env:
@@ -199,5 +207,6 @@ jobs:
           files: |
             dist/*.deb
             dist/*.AppImage
+            dist/ramster-linux-x86_64
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

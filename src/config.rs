@@ -248,6 +248,7 @@ pub struct CompressionConfig {
     pub size_percent: u32,
     pub max_pool_percent: u32,
     pub resident_limit_percent: u32,
+    pub auto_enable: bool,
 }
 
 impl Default for CompressionConfig {
@@ -258,6 +259,7 @@ impl Default for CompressionConfig {
             size_percent: 50,
             max_pool_percent: 20,
             resident_limit_percent: 0,
+            auto_enable: true,
         }
     }
 }
