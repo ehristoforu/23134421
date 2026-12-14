@@ -18,7 +18,7 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub no_color: bool,
     #[command(subcommand)]
-    pub command: Command,
+    pub command: Option<Command>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -26,7 +26,10 @@ pub enum Command {
     Status(StatusArgs),
     Top(TopArgs),
     Tui(TuiArgs),
-    Tray,
+    On(OnArgs),
+    Off,
+    #[command(name = "__daemon", hide = true)]
+    Daemon,
     Clean(CleanArgs),
     Trim(TrimArgs),
     Snooze(TrimArgs),
@@ -104,6 +107,39 @@ pub struct StatusArgs {
 pub struct TuiArgs {
     #[arg(long)]
     pub interval: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct OnArgs {
+    #[arg(long, value_enum, default_value = "auto")]
+    pub mode: ModeArg,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum ModeArg {
+    Auto,
+    Manual,
+    #[value(name = "manual-safe", alias = "safe")]
+    ManualSafe,
+    #[value(name = "manual-aggressive", alias = "aggressive")]
+    ManualAggressive,
+    #[value(name = "manual-gaming", alias = "gaming")]
+    ManualGaming,
+    #[value(name = "manual-server", alias = "server")]
+    ManualServer,
+}
+
+impl ModeArg {
+    pub fn mode_name(self) -> &'static str {
+        match self {
+            ModeArg::Auto => "auto",
+            ModeArg::Manual => "manual",
+            ModeArg::ManualSafe => "manual-safe",
+            ModeArg::ManualAggressive => "manual-aggressive",
+            ModeArg::ManualGaming => "manual-gaming",
+            ModeArg::ManualServer => "manual-server",
+        }
+    }
 }
 
 #[derive(Debug, Args)]
@@ -371,32 +407,47 @@ mod tests {
     fn parses_core_commands() {
         let cli =
             Cli::try_parse_from(["ramster", "status", "--watch", "--interval", "2s"]).unwrap();
-        assert!(matches!(cli.command, Command::Status(_)));
+        assert!(matches!(cli.command, Some(Command::Status(_))));
         assert!(!cli.json);
         let cli = Cli::try_parse_from(["ramster", "--json", "top", "--limit", "5"]).unwrap();
         assert!(cli.json);
-        assert!(matches!(cli.command, Command::Top(_)));
+        assert!(matches!(cli.command, Some(Command::Top(_))));
     }
 
     #[test]
-    fn parses_tray_and_tui() {
-        assert!(matches!(
-            Cli::try_parse_from(["ramster", "tray"]).unwrap().command,
-            Command::Tray
-        ));
+    fn parses_default_tui_and_mode_commands() {
+        assert!(Cli::try_parse_from(["ramster"]).unwrap().command.is_none());
         assert!(matches!(
             Cli::try_parse_from(["ramster", "tui"]).unwrap().command,
-            Command::Tui(_)
+            Some(Command::Tui(_))
+        ));
+        assert!(Cli::try_parse_from(["ramster", "tray"]).is_err());
+        let cli = Cli::try_parse_from(["ramster", "on", "--mode", "manual-aggressive"]).unwrap();
+        let Some(Command::On(args)) = cli.command else {
+            panic!("expected on");
+        };
+        assert_eq!(args.mode.mode_name(), "manual-aggressive");
+        assert!(matches!(
+            Cli::try_parse_from(["ramster", "off"]).unwrap().command,
+            Some(Command::Off)
         ));
     }
 
     #[test]
     fn root_requirement_is_explicit() {
-        let root = |args: &[&str]| Cli::try_parse_from(args).unwrap().command.requires_root();
+        let root = |args: &[&str]| {
+            Cli::try_parse_from(args)
+                .unwrap()
+                .command
+                .map(|command| command.requires_root())
+                .unwrap_or(false)
+        };
+        assert!(!root(&["ramster"]));
         assert!(!root(&["ramster", "status"]));
         assert!(!root(&["ramster", "top"]));
         assert!(!root(&["ramster", "tui"]));
-        assert!(!root(&["ramster", "tray"]));
+        assert!(!root(&["ramster", "on", "--mode", "manual"]));
+        assert!(!root(&["ramster", "off"]));
         assert!(!root(&["ramster", "config", "show"]));
         assert!(!root(&["ramster", "history"]));
         assert!(root(&["ramster", "clean"]));
@@ -412,7 +463,7 @@ mod tests {
             "ramster", "run", "--memory", "4G", "--", "python3", "-c", "print(1)",
         ])
         .unwrap();
-        let Command::Run(args) = cli.command else {
+        let Some(Command::Run(args)) = cli.command else {
             panic!("expected run");
         };
         assert_eq!(args.memory.as_deref(), Some("4G"));
@@ -426,7 +477,7 @@ mod tests {
         );
 
         let cli = Cli::try_parse_from(["ramster", "admit", "--need", "2G"]).unwrap();
-        let Command::Admit(args) = cli.command else {
+        let Some(Command::Admit(args)) = cli.command else {
             panic!("expected admit");
         };
         assert_eq!(args.need.as_deref(), Some("2G"));
@@ -452,7 +503,6 @@ mod tests {
 
     #[test]
     fn invalid_input_fails_cleanly() {
-        assert!(Cli::try_parse_from(["ramster"]).is_err());
         assert!(Cli::try_parse_from(["ramster", "unknown"]).is_err());
         assert!(Cli::try_parse_from(["ramster", "top", "--sort", "nonsense"]).is_err());
         assert!(Cli::try_parse_from(["ramster", "top", "--limit", "abc"]).is_err());
@@ -470,7 +520,7 @@ mod tests {
             "--dry-run",
         ])
         .unwrap();
-        let Command::Clean(args) = cli.command else {
+        let Some(Command::Clean(args)) = cli.command else {
             panic!("expected clean");
         };
         assert!(args.standby && args.file_cache && args.yes && args.dry_run);

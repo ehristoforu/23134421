@@ -108,7 +108,7 @@ cat > /etc/xdg/autostart/ramster-tray.desktop <<EOF
 Type=Application
 Name=ramster tray
 Comment=RAM guard tray icon
-Exec=${BIN_PATH} tray
+Exec=${BIN_PATH} on --mode manual
 Icon=ramster
 Terminal=false
 NoDisplay=true

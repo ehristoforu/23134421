@@ -3,11 +3,12 @@ mod logo;
 mod settings;
 mod ui;
 
+use crate::analyze::{self, Analysis};
 use crate::cli::TuiArgs;
 use crate::config::Config;
 use crate::history::FrozenStore;
 use crate::model::{ProcInfo, Snapshot};
-use crate::sys;
+use crate::runtime::{self, Event as RuntimeEvent, ModeDef, RuntimeState};
 use anyhow::Result;
 use crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
@@ -16,7 +17,7 @@ use crossterm::event::{
 use crossterm::execute;
 use ratatui::layout::Rect;
 use ratatui::widgets::{ListState, TableState};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::io;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -28,17 +29,28 @@ use actions::Action;
 pub enum Page {
     Dashboard,
     Processes,
+    Modes,
+    Logs,
     Settings,
     Help,
 }
 
 impl Page {
-    pub const ALL: [Page; 4] = [Page::Dashboard, Page::Processes, Page::Settings, Page::Help];
+    pub const ALL: [Page; 6] = [
+        Page::Dashboard,
+        Page::Processes,
+        Page::Modes,
+        Page::Logs,
+        Page::Settings,
+        Page::Help,
+    ];
 
     pub fn title(self) -> &'static str {
         match self {
             Page::Dashboard => "Dashboard",
             Page::Processes => "Processes",
+            Page::Modes => "Modes",
+            Page::Logs => "Logs",
             Page::Settings => "Settings",
             Page::Help => "Help",
         }
@@ -48,8 +60,67 @@ impl Page {
         match self {
             Page::Dashboard => 0,
             Page::Processes => 1,
-            Page::Settings => 2,
-            Page::Help => 3,
+            Page::Modes => 2,
+            Page::Logs => 3,
+            Page::Settings => 4,
+            Page::Help => 5,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ModeEditor {
+    name: String,
+    auto: bool,
+    sensitivity: f64,
+    ram_warn: f64,
+    ram_kill: f64,
+    psi_warn: f64,
+    psi_kill: f64,
+    focus: usize,
+}
+
+impl ModeEditor {
+    const FIELDS: [&'static str; 6] = [
+        "NAME", "AUTO", "RAM WARN", "RAM KILL", "PSI WARN", "PSI KILL",
+    ];
+
+    fn from_mode(mode: &ModeDef) -> Self {
+        Self {
+            name: format!("custom-{}", (crate::policy::now_ms() / 1000) % 100_000),
+            auto: false,
+            sensitivity: mode.sensitivity.clamp(0.5, 2.0),
+            ram_warn: mode.ram_warn,
+            ram_kill: mode.ram_kill,
+            psi_warn: mode.psi_warn,
+            psi_kill: mode.psi_kill,
+            focus: 0,
+        }
+    }
+
+    fn adjust(&mut self, direction: f64) {
+        match self.focus {
+            1 => self.auto = !self.auto,
+            2 => self.ram_warn = (self.ram_warn + direction).clamp(1.0, 90.0),
+            3 => self.ram_kill = (self.ram_kill + direction).clamp(0.0, 80.0),
+            4 => self.psi_warn = (self.psi_warn + direction).clamp(1.0, 95.0),
+            5 => self.psi_kill = (self.psi_kill + direction).clamp(1.0, 100.0),
+            _ => {}
+        }
+    }
+
+    fn to_mode(&self) -> ModeDef {
+        ModeDef {
+            name: self.name.clone(),
+            label: self.name.clone(),
+            auto: self.auto,
+            sensitivity: self.sensitivity,
+            ram_warn: self.ram_warn,
+            ram_kill: self.ram_kill,
+            psi_warn: self.psi_warn,
+            psi_kill: self.psi_kill,
+            custom: true,
+            note: "custom mode".to_string(),
         }
     }
 }
@@ -121,6 +192,7 @@ pub struct App {
     table_state: TableState,
     actions_state: ListState,
     settings_state: ListState,
+    modes_state: ListState,
     page: Page,
     sort: SortMode,
     interval: Duration,
@@ -135,9 +207,19 @@ pub struct App {
     action_rects: Vec<(Rect, usize)>,
     table_rect: Rect,
     settings_rect: Rect,
+    modes_rect: Rect,
     confirm_yes: Rect,
     confirm_no: Rect,
     settings_dirty: bool,
+    modes: Vec<ModeDef>,
+    active_mode: ModeDef,
+    runtime_state: Option<RuntimeState>,
+    local_analysis: Option<Analysis>,
+    logs: Vec<RuntimeEvent>,
+    log_scroll: usize,
+    ram_history: VecDeque<u64>,
+    psi_history: VecDeque<u64>,
+    editor: Option<ModeEditor>,
     quit: bool,
 }
 
@@ -155,6 +237,10 @@ impl App {
         actions_state.select(Some(0));
         let mut settings_state = ListState::default();
         settings_state.select(Some(0));
+        let mut modes_state = ListState::default();
+        modes_state.select(Some(0));
+        let modes = display_modes(&cfg);
+        let active_mode = runtime::active_mode(&cfg);
         Self {
             cfg,
             config_path,
@@ -165,6 +251,7 @@ impl App {
             table_state,
             actions_state,
             settings_state,
+            modes_state,
             page: Page::Dashboard,
             sort: SortMode::Rss,
             interval,
@@ -179,9 +266,19 @@ impl App {
             action_rects: Vec::new(),
             table_rect: Rect::default(),
             settings_rect: Rect::default(),
+            modes_rect: Rect::default(),
             confirm_yes: Rect::default(),
             confirm_no: Rect::default(),
             settings_dirty: false,
+            modes,
+            active_mode,
+            runtime_state: None,
+            local_analysis: None,
+            logs: Vec::new(),
+            log_scroll: 0,
+            ram_history: VecDeque::new(),
+            psi_history: VecDeque::new(),
+            editor: None,
             quit: false,
         }
     }
@@ -220,6 +317,10 @@ impl App {
             }
             return;
         }
+        if self.editor.is_some() {
+            self.on_editor_key(key);
+            return;
+        }
         match key.code {
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.quit = true;
@@ -250,10 +351,18 @@ impl App {
                 return;
             }
             KeyCode::Char('3') => {
+                self.page = Page::Modes;
+                return;
+            }
+            KeyCode::Char('4') => {
+                self.page = Page::Logs;
+                return;
+            }
+            KeyCode::Char('5') => {
                 self.page = Page::Settings;
                 return;
             }
-            KeyCode::Char('4') | KeyCode::Char('?') => {
+            KeyCode::Char('6') | KeyCode::Char('?') => {
                 self.page = Page::Help;
                 return;
             }
@@ -277,8 +386,91 @@ impl App {
         match self.page {
             Page::Dashboard => self.on_dashboard_key(key.code),
             Page::Processes => self.on_process_key(key.code),
+            Page::Modes => self.on_modes_key(key.code),
+            Page::Logs => self.on_logs_key(key.code),
             Page::Settings => self.on_settings_key(key.code),
             Page::Help => {}
+        }
+    }
+
+    fn on_editor_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc => {
+                self.editor = None;
+                return;
+            }
+            KeyCode::Enter => {
+                self.save_editor();
+                return;
+            }
+            _ => {}
+        }
+        let Some(editor) = self.editor.as_mut() else {
+            return;
+        };
+        match key.code {
+            KeyCode::Tab | KeyCode::Down => {
+                editor.focus = (editor.focus + 1) % ModeEditor::FIELDS.len()
+            }
+            KeyCode::BackTab | KeyCode::Up => {
+                editor.focus =
+                    (editor.focus + ModeEditor::FIELDS.len() - 1) % ModeEditor::FIELDS.len()
+            }
+            KeyCode::Left | KeyCode::Char('-') => editor.adjust(-1.0),
+            KeyCode::Right | KeyCode::Char('+') | KeyCode::Char('=') => editor.adjust(1.0),
+            KeyCode::Char('a') | KeyCode::Char('A') => editor.auto = !editor.auto,
+            KeyCode::Backspace => {
+                if editor.focus == 0 {
+                    editor.name.pop();
+                }
+            }
+            KeyCode::Char(c) => {
+                if editor.focus == 0
+                    && (c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                    && editor.name.len() < 32
+                {
+                    editor.name.push(c);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn on_modes_key(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::Up | KeyCode::Char('k') => self.move_modes(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.move_modes(1),
+            KeyCode::Enter | KeyCode::Char(' ') => self.activate_selected_mode(),
+            KeyCode::Char('o') | KeyCode::Char('O') => self.set_mode("off"),
+            KeyCode::Char('n') | KeyCode::Char('N') => {
+                self.editor = Some(ModeEditor::from_mode(&self.active_mode));
+            }
+            KeyCode::Char('d') | KeyCode::Char('D') => self.delete_selected_mode(),
+            _ => {}
+        }
+    }
+
+    fn on_logs_key(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::Up | KeyCode::Char('k') => self.log_scroll = self.log_scroll.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => {
+                let max = self.logs.len().saturating_sub(1);
+                self.log_scroll = (self.log_scroll + 1).min(max);
+            }
+            KeyCode::PageUp => self.log_scroll = self.log_scroll.saturating_sub(10),
+            KeyCode::PageDown => {
+                let max = self.logs.len().saturating_sub(1);
+                self.log_scroll = (self.log_scroll + 10).min(max);
+            }
+            KeyCode::Home | KeyCode::Char('g') => self.log_scroll = 0,
+            KeyCode::End | KeyCode::Char('G') => {
+                self.log_scroll = self.logs.len().saturating_sub(1)
+            }
+            KeyCode::Char('l') | KeyCode::Char('L') => {
+                self.logs = runtime::read_events(&self.cfg, 200);
+                self.set_message("logs refreshed", true);
+            }
+            _ => {}
         }
     }
 
@@ -348,6 +540,9 @@ impl App {
     }
 
     fn on_mouse(&mut self, mouse: MouseEvent) {
+        if self.editor.is_some() {
+            return;
+        }
         if self.confirm.is_some() {
             if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
                 if self.confirm_yes.contains((mouse.column, mouse.row).into()) {
@@ -397,6 +592,15 @@ impl App {
                     }
                 }
             }
+            Page::Modes => {
+                if self.modes_rect.contains((x, y).into()) {
+                    let row = (y - self.modes_rect.y) as usize + self.modes_state.offset();
+                    if row < self.modes.len() {
+                        self.modes_state.select(Some(row));
+                        self.activate_selected_mode();
+                    }
+                }
+            }
             Page::Settings => {
                 if self.settings_rect.contains((x, y).into()) {
                     let row = (y - self.settings_rect.y) as usize + self.settings_state.offset();
@@ -405,7 +609,7 @@ impl App {
                     }
                 }
             }
-            Page::Help => {}
+            Page::Logs | Page::Help => {}
         }
     }
 
@@ -413,8 +617,9 @@ impl App {
         match self.page {
             Page::Dashboard => self.move_actions(delta),
             Page::Processes => self.move_process(delta),
+            Page::Modes => self.move_modes(delta),
             Page::Settings => self.move_settings(delta),
-            Page::Help => {}
+            Page::Logs | Page::Help => {}
         }
     }
 
@@ -427,6 +632,84 @@ impl App {
         let current = self.actions_state.selected().unwrap_or(0) as isize;
         let next = (current + delta).clamp(0, DASHBOARD_ITEMS.len() as isize - 1);
         self.actions_state.select(Some(next as usize));
+    }
+
+    fn move_modes(&mut self, delta: isize) {
+        if self.modes.is_empty() {
+            self.modes_state.select(None);
+            return;
+        }
+        let current = self.modes_state.selected().unwrap_or(0) as isize;
+        let next = (current + delta).clamp(0, self.modes.len() as isize - 1);
+        self.modes_state.select(Some(next as usize));
+    }
+
+    fn activate_selected_mode(&mut self) {
+        let Some(mode) = self
+            .modes_state
+            .selected()
+            .and_then(|index| self.modes.get(index))
+            .cloned()
+        else {
+            return;
+        };
+        self.set_mode(&mode.name);
+    }
+
+    fn set_mode(&mut self, name: &str) {
+        match runtime::set_mode(&self.cfg, name) {
+            Ok(()) => {
+                self.active_mode = runtime::active_mode(&self.cfg);
+                self.modes = display_modes(&self.cfg);
+                let label = self.active_mode.label.clone();
+                self.set_message(format!("mode: {label}"), true);
+            }
+            Err(error) => self.set_message(format!("mode switch failed: {error}"), false),
+        }
+    }
+
+    fn save_editor(&mut self) {
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        let mode = editor.to_mode();
+        match runtime::save_custom_mode(&self.cfg, mode) {
+            Ok(saved) => {
+                self.modes = display_modes(&self.cfg);
+                self.editor = None;
+                if let Some(index) = self.modes.iter().position(|mode| mode.name == saved.name) {
+                    self.modes_state.select(Some(index));
+                }
+                self.set_mode(&saved.name);
+            }
+            Err(error) => self.set_message(format!("custom mode invalid: {error}"), false),
+        }
+    }
+
+    fn delete_selected_mode(&mut self) {
+        let Some(mode) = self
+            .modes_state
+            .selected()
+            .and_then(|index| self.modes.get(index))
+            .cloned()
+        else {
+            return;
+        };
+        if !mode.custom {
+            self.set_message("built-in modes cannot be deleted", false);
+            return;
+        }
+        match runtime::delete_custom_mode(&self.cfg, &mode.name) {
+            Ok(()) => {
+                if self.active_mode.name == mode.name {
+                    self.set_mode("manual");
+                }
+                self.modes = display_modes(&self.cfg);
+                self.modes_state.select(Some(0));
+                self.set_message(format!("deleted mode {}", mode.name), true);
+            }
+            Err(error) => self.set_message(format!("delete failed: {error}"), false),
+        }
     }
 
     fn move_settings(&mut self, delta: isize) {
@@ -587,6 +870,21 @@ impl App {
     }
 
     fn refresh(&mut self) {
+        let selected_mode = self
+            .modes_state
+            .selected()
+            .and_then(|index| self.modes.get(index))
+            .map(|mode| mode.name.clone());
+        self.active_mode = runtime::active_mode(&self.cfg);
+        self.modes = display_modes(&self.cfg);
+        if let Some(name) = selected_mode {
+            if let Some(index) = self.modes.iter().position(|mode| mode.name == name) {
+                self.modes_state.select(Some(index));
+            }
+        }
+        self.runtime_state = runtime::read_state(&self.cfg);
+        self.logs = runtime::read_events(&self.cfg, 200);
+
         let snapshot = sys::snapshot(&self.cfg);
         let processes = sys::processes();
         match (snapshot, processes) {
@@ -596,6 +894,26 @@ impl App {
                 let selected = selected_pid
                     .and_then(|pid| processes.iter().position(|proc| proc.pid == pid))
                     .unwrap_or(0);
+                self.local_analysis = Some(analyze::analyze(
+                    &self.cfg,
+                    &self.active_mode,
+                    &snapshot,
+                    &processes,
+                ));
+                self.ram_history
+                    .push_back(snapshot.ram.used_percent().round().clamp(0.0, 100.0) as u64);
+                self.psi_history.push_back(
+                    snapshot
+                        .psi
+                        .map(|psi| psi.some_avg10.round().clamp(0.0, 100.0) as u64)
+                        .unwrap_or(0),
+                );
+                while self.ram_history.len() > 120 {
+                    self.ram_history.pop_front();
+                }
+                while self.psi_history.len() > 120 {
+                    self.psi_history.pop_front();
+                }
                 self.processes = processes;
                 if self.processes.is_empty() {
                     self.table_state.select(None);
@@ -639,6 +957,12 @@ impl App {
             None
         }
     }
+}
+
+fn display_modes(cfg: &Config) -> Vec<ModeDef> {
+    let mut modes = runtime::all_modes(cfg);
+    modes.push(runtime::off_mode(cfg));
+    modes
 }
 
 fn sort_processes(processes: &mut [ProcInfo], sort: SortMode) {
@@ -707,12 +1031,12 @@ mod tests {
 
     #[test]
     fn pages_cycle_in_both_directions() {
-        assert_eq!((Page::Dashboard.index() + 1) % 4, Page::Processes.index());
+        assert_eq!((Page::Dashboard.index() + 1) % 6, Page::Processes.index());
         assert_eq!(
-            (Page::Dashboard.index() as isize - 1).rem_euclid(4) as usize,
+            (Page::Dashboard.index() as isize - 1).rem_euclid(6) as usize,
             Page::Help.index()
         );
-        assert_eq!(Page::ALL.len(), 4);
+        assert_eq!(Page::ALL.len(), 6);
     }
 
     #[test]
@@ -793,6 +1117,31 @@ mod tests {
         app.adjust_setting(1);
         assert!(app.settings_dirty);
         assert_eq!(app.cfg.ram.warn_min_free_percent, 16.0);
+    }
+
+    #[test]
+    fn mode_editor_keeps_thresholds_ordered() {
+        let app = app();
+        let mut editor = ModeEditor::from_mode(&app.active_mode);
+        editor.focus = 2;
+        editor.adjust(100.0);
+        assert_eq!(editor.ram_warn, 90.0);
+        editor.focus = 3;
+        editor.adjust(-100.0);
+        assert_eq!(editor.ram_kill, 0.0);
+        editor.focus = 1;
+        let before = editor.auto;
+        editor.adjust(1.0);
+        assert_ne!(editor.auto, before);
+    }
+
+    #[test]
+    fn builtin_modes_are_available_in_tui() {
+        let app = app();
+        assert!(app.modes.iter().any(|mode| mode.name == "auto"));
+        assert!(app.modes.iter().any(|mode| mode.name == "manual"));
+        assert!(Page::ALL.contains(&Page::Modes));
+        assert!(Page::ALL.contains(&Page::Logs));
     }
 
     #[test]

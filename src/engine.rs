@@ -25,6 +25,14 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(cfg: Config, dry_run: bool) -> Result<Self> {
+        Self::build(cfg, dry_run, true)
+    }
+
+    pub fn attached(cfg: Config, dry_run: bool) -> Result<Self> {
+        Self::build(cfg, dry_run, false)
+    }
+
+    fn build(cfg: Config, dry_run: bool, sweep_orphans: bool) -> Result<Self> {
         if cfg.compression.auto_enable && !dry_run {
             match sys::compression_status() {
                 Ok(state) if state.enabled => {}
@@ -52,10 +60,12 @@ impl Engine {
         let kill_targets = policy::kill_matcher(&cfg)?;
         let history = HistoryLog::new(&cfg)?;
         let mut frozen = FrozenStore::load(&cfg)?;
-        let orphans = frozen.take_all();
-        for entry in &orphans {
-            if sys::thaw_entry(entry).is_ok() {
-                eprintln!("ramster: startup thawed {}", entry.name);
+        if sweep_orphans {
+            let orphans = frozen.take_all();
+            for entry in &orphans {
+                if sys::thaw_entry(entry).is_ok() {
+                    eprintln!("ramster: startup thawed {}", entry.name);
+                }
             }
         }
         Ok(Self {

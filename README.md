@@ -80,10 +80,12 @@ sudo ramster service status --system
 ## Команды
 
 ```
+ramster
 ramster status [--watch] [--interval 1s]
 ramster top [--limit 15] [--sort rss|growth|cpu]
 ramster tui [--interval 1s]
-ramster tray
+ramster on --mode auto|manual|manual-safe|manual-aggressive|manual-gaming|manual-server
+ramster off
 ramster clean [--working-sets] [--system-working-sets] [--standby] [--modified]
               [--file-cache] [--registry] [--combine] [--caches] [--slab] [--all]
               [--compact] [--yes] [--dry-run]
@@ -223,29 +225,33 @@ ramster tui --interval 500ms
 
 Панельный полноэкранный дашборд в пастельно-оранжевой гамме с нативным рендером `assets/ramster.svg` (через `assets/ramster.png`) и без мерцания: ratatui перерисовывает только изменившиеся ячейки.
 
-Разделы: **Dashboard**, **Processes**, **Settings**, **Help**. Работают клавиатура и мышь.
+Разделы: **Dashboard**, **Processes**, **Modes**, **Logs**, **Settings**, **Help**. Работают клавиатура и мышь.
 
-- Dashboard: RAM, swap/zram, PSI, commit, сжатие, список действий.
+- Dashboard: RAM, swap/zram, графики RAM/PSI, анализатор, сжатие и действия.
 - Processes: таблица процессов, сортировка, freeze/thaw/kill, thaw all.
+- Modes: переключение `auto`, ручных встроенных и кастомных режимов, редактор кастомного режима.
+- Logs: события фонового демона — анализ, смены режима, действия.
 - Settings: пороги RAM/PSI, интервал, freeze hold, авто-сжатие; `s` сохраняет конфиг, `l` перечитывает.
 - Подтверждение для kill, clean и переключения сжатия.
 - Действия, меняющие память или процессы, выполняются в фоновом потоке и могут требовать root/Administrator.
 
-Основные клавиши: `Tab`/`1-4` — разделы, `↑↓` — выбор, `Enter` — действие, `r`/`F5` — обновить, `q` — выход. Мышь: клик по вкладкам, кнопкам, строкам процессов и настройкам.
+Основные клавиши: `Tab`/`1-6` — разделы, `↑↓` — выбор, `Enter` — действие, `r`/`F5` — обновить, `q` — выход. В `Modes`: `n` — новый режим, `d` — удалить кастомный, `o` — off. Мышь: клик по вкладкам, кнопкам, строкам процессов, режимам и настройкам.
 
-### Трей
+`ramster` без аргументов поднимает фоновый демон с треем и открывает TUI. Закрытие TUI не останавливает демон. Новые окна TUI читают общий `runtime.json` и `control.json` из state-каталога и сразу видят актуальный режим, счёт анализатора и логи.
+
+### Трей и режимы
 
 ```bash
-ramster tray
+ramster on --mode auto
+ramster on --mode manual-aggressive
+ramster off
 ```
 
-Одинаковое поведение на Linux и Windows: иконка ramster в системном трее, подсказка с процентом занятой RAM и меню.
+`on` запускает/находит фоновый демон, ставит режим и сразу обновляет трей. `off` не завершает приложение и не убирает трей — он только выключает автоматические действия, оставляя мониторинг. Меню трея содержит все встроенные режимы, открытие TUI, статус и завершение фонового приложения.
 
-- **Open dashboard** — открывает TUI в терминале.
-- **Show status** — показывает уведомление с RAM и состоянием сжатия.
-- **Quit** — закрывает трей.
+Авто-анализатор учитывает общий объём RAM, свободную память, PSI, commit charge, swap/zram, крупнейшие процессы и их OOM-вес. Итоговый score 0–100 и рекомендации пишутся в общий runtime, поэтому трей, TUI и `on/off` синхронизированы.
 
-Установщики добавляют трей в автозапуск графической сессии: `/etc/xdg/autostart/ramster-tray.desktop` на Linux и ключ `HKLM\Software\Microsoft\Windows\CurrentVersion\Run` на Windows. Трей работает от обычного пользователя и не требует root/Administrator.
+Установщики добавляют фоновый режим в автозапуск графической сессии: `/etc/xdg/autostart/ramster-tray.desktop` на Linux и ключ `HKLM\Software\Microsoft\Windows\CurrentVersion\Run` на Windows. Автозапуск использует `on --mode manual`, чтобы не включать агрессивные действия без явного решения.
 
 ### Protect и bloat
 

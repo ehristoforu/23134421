@@ -1,4 +1,4 @@
-use super::{settings, App, Page, DASHBOARD_ITEMS};
+use super::{settings, App, ModeEditor, Page, DASHBOARD_ITEMS};
 use crate::config::Config;
 use crate::model::{Snapshot, Usage};
 use crate::output::fmt_bytes;
@@ -60,6 +60,8 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) {
     match app.page {
         Page::Dashboard => draw_dashboard(frame, app, rows[2]),
         Page::Processes => draw_processes(frame, app, rows[2]),
+        Page::Modes => draw_modes(frame, app, rows[2]),
+        Page::Logs => draw_logs(frame, app, rows[2]),
         Page::Settings => draw_settings(frame, app, rows[2]),
         Page::Help => draw_help(frame, app, rows[2]),
     }
@@ -113,10 +115,14 @@ fn draw_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
             Page::Processes => {
                 "up/down select  f freeze  t thaw  x kill  a thaw all  s sort  r refresh  q quit"
             }
+            Page::Modes => {
+                "up/down select  enter activate  n new custom  d delete  o off  r refresh  q quit"
+            }
+            Page::Logs => "up/down scroll  pgup/pgdn page  g/G ends  l reload  r refresh  q quit",
             Page::Settings => {
                 "up/down select  left/right adjust  enter toggle  s save  l reload  q quit"
             }
-            Page::Help => "1-4 pages  tab next  r refresh  q quit",
+            Page::Help => "1-6 pages  tab next  r refresh  q quit",
         };
         (format!(" {hints}"), MUTED)
     };
@@ -130,11 +136,13 @@ fn draw_dashboard(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     let snapshot = app.snapshot.clone();
     let columns =
         Layout::horizontal([Constraint::Percentage(56), Constraint::Percentage(44)]).split(area);
+    let graph_height = if columns[0].height >= 21 { 4 } else { 0 };
     let rows = Layout::vertical([
         Constraint::Length(3),
         Constraint::Length(3),
-        Constraint::Length(6),
-        Constraint::Min(7),
+        Constraint::Length(graph_height),
+        Constraint::Length(7),
+        Constraint::Min(4),
     ])
     .split(columns[0]);
 
@@ -142,7 +150,10 @@ fn draw_dashboard(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         draw_usage(frame, rows[0], " RAM ", snapshot.ram);
         let pool = snapshot.zram.or(snapshot.swap);
         draw_pool(frame, rows[1], pool);
-        draw_stats(frame, app, rows[2], snapshot);
+        if graph_height > 0 {
+            draw_graphs(frame, app, rows[2]);
+        }
+        draw_stats(frame, app, rows[3], snapshot);
     } else {
         frame.render_widget(
             Paragraph::new(" loading...")
@@ -151,7 +162,7 @@ fn draw_dashboard(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
             rows[0],
         );
     }
-    draw_actions(frame, app, rows[3]);
+    draw_actions(frame, app, rows[4]);
     draw_logo_panel(frame, app, columns[1], snapshot.as_ref());
 }
 
@@ -200,7 +211,28 @@ fn draw_stats(frame: &mut Frame<'_>, app: &App, area: Rect, snapshot: &Snapshot)
         snapshot.compression.backend.as_deref().unwrap_or("none"),
         snapshot.compression.detail
     );
+    let mode = format!(
+        "{}  ·  {}",
+        app.active_mode.label,
+        if app.active_mode.auto {
+            "auto"
+        } else {
+            "manual"
+        }
+    );
+    let advice = app
+        .runtime_state
+        .as_ref()
+        .and_then(|state| state.recommendations.first())
+        .or_else(|| {
+            app.local_analysis
+                .as_ref()
+                .and_then(|analysis| analysis.recommendations.first())
+        })
+        .cloned()
+        .unwrap_or_else(|| "analyzing".to_string());
     let lines = vec![
+        stat_line("MODE", &mode),
         stat_line("PSI", &psi),
         stat_line("COMMIT", &commit),
         stat_line("COMP", &compression),
@@ -208,22 +240,48 @@ fn draw_stats(frame: &mut Frame<'_>, app: &App, area: Rect, snapshot: &Snapshot)
             "LIMITS",
             &format!(
                 "warn <{:.0}%  kill <{:.0}%  psi >{:.0}%",
-                app.cfg.ram.warn_min_free_percent,
-                app.cfg.ram.kill_min_free_percent,
-                app.cfg.psi.kill_max_percent
+                app.active_mode.ram_warn, app.active_mode.ram_kill, app.active_mode.psi_kill
             ),
         ),
-        stat_line("FROZEN", &format!("{} apps", app.frozen_pids.len())),
-        stat_line(
-            "REFRESH",
-            &format!(
-                "{:.1}s  sort {}",
-                app.interval.as_secs_f64(),
-                app.sort.label()
-            ),
-        ),
+        stat_line("ADVICE", &advice),
     ];
     frame.render_widget(Paragraph::new(lines).block(panel(" STATUS ")), area);
+}
+
+fn draw_graphs(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    let columns =
+        Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).split(area);
+    let ram: Vec<u64> = app.ram_history.iter().copied().collect();
+    let psi: Vec<u64> = app.psi_history.iter().copied().collect();
+    let ram_text = spark_line(&ram, columns[0].width.saturating_sub(2) as usize);
+    let psi_text = spark_line(&psi, columns[1].width.saturating_sub(2) as usize);
+    frame.render_widget(
+        Paragraph::new(ram_text)
+            .block(panel(" RAM USED % "))
+            .style(Style::default().fg(ACCENT)),
+        columns[0],
+    );
+    frame.render_widget(
+        Paragraph::new(psi_text)
+            .block(panel(" PSI SOME % "))
+            .style(Style::default().fg(GOOD)),
+        columns[1],
+    );
+}
+
+fn spark_line(values: &[u64], width: usize) -> String {
+    const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    if width == 0 || values.is_empty() {
+        return String::new();
+    }
+    let start = values.len().saturating_sub(width);
+    values[start..]
+        .iter()
+        .map(|value| {
+            let index = ((*value).min(100) as f64 / 100.0 * 7.0).round() as usize;
+            BARS[index.min(7)]
+        })
+        .collect()
 }
 
 fn stat_line(label: &str, value: &str) -> Line<'static> {
@@ -275,7 +333,7 @@ fn draw_actions(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
 }
 
 fn draw_logo_panel(frame: &mut Frame<'_>, app: &App, area: Rect, snapshot: Option<&Snapshot>) {
-    let rows = Layout::vertical([Constraint::Min(0), Constraint::Length(6)]).split(area);
+    let rows = Layout::vertical([Constraint::Min(0), Constraint::Length(9)]).split(area);
     let block = panel(" RAMSTER ")
         .title_bottom(Line::from(" assets/ramster.svg ").style(Style::default().fg(MUTED)));
     let inner = block.inner(rows[0]);
@@ -291,13 +349,72 @@ fn draw_logo_panel(frame: &mut Frame<'_>, app: &App, area: Rect, snapshot: Optio
             )
         })
         .unwrap_or_else(|| "loading".to_string());
+    let (score, verdict) = app
+        .runtime_state
+        .as_ref()
+        .map(|state| (state.score, state.verdict.clone()))
+        .or_else(|| {
+            app.local_analysis.as_ref().map(|analysis| {
+                (
+                    analysis.score,
+                    format!("{:?}", analysis.verdict).to_lowercase(),
+                )
+            })
+        })
+        .unwrap_or((0, "waiting".to_string()));
+    let stale_after = (app.interval.as_millis() as i64 * 3).max(15_000);
+    let daemon = match app.runtime_state.as_ref() {
+        Some(state) if crate::runtime::state_age_ms(state) < stale_after && state.running => {
+            format!("online · pid {}", state.pid)
+        }
+        _ => "offline".to_string(),
+    };
+    let advice = app
+        .runtime_state
+        .as_ref()
+        .and_then(|state| state.recommendations.first())
+        .or_else(|| {
+            app.local_analysis
+                .as_ref()
+                .and_then(|analysis| analysis.recommendations.first())
+        })
+        .cloned()
+        .unwrap_or_else(|| "no sample yet".to_string());
+    let risk = app
+        .runtime_state
+        .as_ref()
+        .and_then(|state| state.risks.first())
+        .or_else(|| {
+            app.local_analysis
+                .as_ref()
+                .and_then(|analysis| analysis.risks.first())
+        })
+        .map(|risk| format!("{} {} · {}", risk.name, fmt_bytes(risk.rss), risk.score))
+        .unwrap_or_else(|| "none".to_string());
     let lines = vec![
+        stat_line(
+            "DAEMON",
+            &format!("{daemon}  ·  {:.1}s", app.interval.as_secs_f64()),
+        ),
+        stat_line(
+            "MODE",
+            &format!(
+                "{} {}",
+                app.active_mode.label,
+                if app.active_mode.auto {
+                    "auto"
+                } else {
+                    "manual"
+                }
+            ),
+        ),
+        stat_line("SCORE", &format!("{score}/100  ·  {verdict}")),
+        stat_line("TOP RISK", &risk),
+        stat_line("ADVICE", &advice),
         stat_line("COMP", &compression),
         stat_line("FROZEN", &format!("{} apps", app.frozen_pids.len())),
-        stat_line("NOTIFY", if app.cfg.general.notify { "on" } else { "off" }),
-        stat_line("HOLD", &format!("{} s", app.cfg.actions.freeze_hold_secs)),
     ];
-    frame.render_widget(Paragraph::new(lines).block(panel(" GUARD ")), rows[1]);
+    frame.render_widget(Paragraph::new(lines).block(panel(" ANALYZER ")), rows[1]);
 }
 
 fn draw_processes(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
@@ -366,6 +483,107 @@ fn draw_processes(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     frame.render_stateful_widget(table, inner, &mut app.table_state);
 }
 
+fn draw_modes(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
+    let title = format!(
+        " MODES · active {} · built-in and custom ",
+        app.active_mode.label
+    );
+    let block = panel_owned(title).title_bottom(
+        Line::from(" n new  d delete  o off ").style(Style::default().fg(MUTED).bg(BG)),
+    );
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    app.modes_rect = inner;
+    let current = app.active_mode.name.clone();
+    let items: Vec<ListItem> = app
+        .modes
+        .iter()
+        .map(|mode| {
+            let marker = if mode.name == current { "●" } else { "○" };
+            let kind = if mode.auto { "auto" } else { "manual" };
+            let custom = if mode.custom { "custom" } else { "built-in" };
+            ListItem::new(Line::from(vec![
+                Span::styled(
+                    format!(" {marker} {:<20}", mode.label),
+                    Style::default()
+                        .fg(if mode.name == current { ACCENT } else { TEXT })
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(format!("{kind:<8}"), Style::default().fg(MUTED)),
+                Span::styled(
+                    format!(
+                        "ram <{:.0}/{:.0}%  psi >{:.0}/{:.0}%  ",
+                        mode.ram_warn, mode.ram_kill, mode.psi_warn, mode.psi_kill
+                    ),
+                    Style::default().fg(TEXT),
+                ),
+                Span::styled(
+                    format!("{custom}  {}", mode.note),
+                    Style::default().fg(MUTED),
+                ),
+            ]))
+        })
+        .collect();
+    let list = List::new(items)
+        .highlight_style(Style::default().bg(PANEL).fg(ACCENT))
+        .highlight_symbol("> ");
+    frame.render_stateful_widget(list, inner, &mut app.modes_state);
+}
+
+fn draw_logs(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    let title = format!(" LOGS · {} events · newest first below ", app.logs.len());
+    let block = panel_owned(title)
+        .title_bottom(Line::from(" l reload  g/G ends ").style(Style::default().fg(MUTED).bg(BG)));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if app.logs.is_empty() {
+        frame.render_widget(
+            Paragraph::new(
+                " no events yet; the background daemon writes analysis and actions here",
+            )
+            .style(Style::default().fg(MUTED)),
+            inner,
+        );
+        return;
+    }
+    let visible = inner.height.max(1) as usize;
+    let end = app.logs.len().saturating_sub(app.log_scroll);
+    let start = end.saturating_sub(visible);
+    let lines: Vec<Line> = app.logs[start..end]
+        .iter()
+        .map(|event| {
+            let seconds = (event.ts_ms / 1000).rem_euclid(86_400);
+            let color = match event.kind.as_str() {
+                "action" => ACCENT,
+                "analysis" => GOOD,
+                "mode" => WARN,
+                "engine" | "config" | "tray" => BAD,
+                _ => MUTED,
+            };
+            Line::from(vec![
+                Span::styled(
+                    format!(
+                        " {:02}:{:02}:{:02} ",
+                        seconds / 3600,
+                        (seconds / 60) % 60,
+                        seconds % 60
+                    ),
+                    Style::default().fg(MUTED),
+                ),
+                Span::styled(
+                    format!("{:<9}", event.kind),
+                    Style::default().fg(color).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    clip(&event.message, inner.width.saturating_sub(22) as usize),
+                    Style::default().fg(TEXT),
+                ),
+            ])
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
 fn draw_settings(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     let path = app
         .config_path
@@ -411,7 +629,7 @@ fn draw_help(frame: &mut Frame<'_>, app: &App, area: Rect) {
             " GLOBAL",
             Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
         )),
-        help_line("1-4 / Tab", "switch page"),
+        help_line("1-6 / Tab", "switch page"),
         help_line("arrow keys", "move selection"),
         help_line("Enter", "run selected action"),
         help_line("r / F5", "refresh snapshot"),
@@ -435,7 +653,23 @@ fn draw_help(frame: &mut Frame<'_>, app: &App, area: Rect) {
         help_line("s / l", "save or reload config"),
         Line::from(""),
         Line::from(Span::styled(
-            " Mouse: click tabs, actions, process rows and settings.",
+            " MODES",
+            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+        )),
+        help_line("Enter / o", "activate selected mode or turn off"),
+        help_line("n / d", "new custom mode / delete custom mode"),
+        help_line("Tab / arrows", "editor field / adjust value"),
+        help_line("a / Enter", "toggle auto / save custom mode"),
+        Line::from(""),
+        Line::from(Span::styled(
+            " LOGS",
+            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+        )),
+        help_line("up / down", "scroll events"),
+        help_line("l / g / G", "reload / newest / oldest"),
+        Line::from(""),
+        Line::from(Span::styled(
+            " Mouse: click tabs, actions, process rows, modes and settings.",
             Style::default().fg(MUTED),
         )),
     ];
@@ -449,6 +683,10 @@ fn draw_help(frame: &mut Frame<'_>, app: &App, area: Rect) {
 }
 
 fn draw_modal(frame: &mut Frame<'_>, app: &mut App) {
+    if let Some(editor) = &app.editor {
+        draw_editor(frame, editor);
+        return;
+    }
     let Some((title, body, destructive)) = app.confirm.as_ref().map(|confirm| {
         (
             confirm.title.clone(),
@@ -507,6 +745,84 @@ fn draw_modal(frame: &mut Frame<'_>, app: &mut App) {
     );
     app.confirm_yes = buttons[0];
     app.confirm_no = buttons[1];
+}
+
+fn draw_editor(frame: &mut Frame<'_>, editor: &ModeEditor) {
+    let area = frame.area();
+    let width = area.width.saturating_sub(12).min(68).max(48);
+    let height = 14u16.min(area.height.saturating_sub(2)).max(12);
+    let popup = Rect {
+        x: area.x + (area.width.saturating_sub(width)) / 2,
+        y: area.y + (area.height.saturating_sub(height)) / 2,
+        width,
+        height,
+    };
+    frame.render_widget(Clear, popup);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(ACCENT))
+        .style(Style::default().bg(PANEL))
+        .title(Span::styled(
+            " NEW CUSTOM MODE ",
+            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    let rows = Layout::vertical([Constraint::Min(0), Constraint::Length(2)]).split(inner);
+    let field = |index: usize, label: &str, value: String| -> Line<'static> {
+        let focused = editor.focus == index;
+        Line::from(vec![
+            Span::styled(
+                format!(" {} {label:<10}", if focused { ">" } else { " " }),
+                Style::default()
+                    .fg(if focused { ACCENT } else { MUTED })
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("{value:<24}"),
+                Style::default()
+                    .fg(if focused { BG } else { TEXT })
+                    .bg(if focused { ACCENT } else { PANEL }),
+            ),
+            Span::styled(
+                if index == 0 && focused {
+                    "type name"
+                } else if index == 1 {
+                    "a toggles"
+                } else {
+                    "left/right adjusts"
+                },
+                Style::default().fg(MUTED),
+            ),
+        ])
+    };
+    let lines = vec![
+        field(0, "NAME", editor.name.clone()),
+        field(
+            1,
+            "AUTO",
+            if editor.auto { "on" } else { "off" }.to_string(),
+        ),
+        field(2, "RAM WARN", format!("{:.1}%", editor.ram_warn)),
+        field(3, "RAM KILL", format!("{:.1}%", editor.ram_kill)),
+        field(4, "PSI WARN", format!("{:.1}%", editor.psi_warn)),
+        field(5, "PSI KILL", format!("{:.1}%", editor.psi_kill)),
+        Line::from(""),
+        Line::from(Span::styled(
+            format!(
+                " sensitivity {:.2}  ·  warn must be above kill",
+                editor.sensitivity
+            ),
+            Style::default().fg(MUTED),
+        )),
+    ];
+    frame.render_widget(Paragraph::new(lines), rows[0]);
+    frame.render_widget(
+        Paragraph::new(" tab field  arrows adjust  a auto  enter save  esc cancel")
+            .style(Style::default().fg(ACCENT))
+            .alignment(Alignment::Center),
+        rows[1],
+    );
 }
 
 fn panel(title: &str) -> Block<'static> {
@@ -583,6 +899,14 @@ mod tests {
         assert_eq!(meter_color(10.0), GOOD);
         assert_eq!(meter_color(70.0), WARN);
         assert_eq!(meter_color(90.0), BAD);
+    }
+
+    #[test]
+    fn sparkline_is_bounded_and_scaled() {
+        assert!(spark_line(&[], 10).is_empty());
+        let line = spark_line(&[0, 50, 100, 100], 3);
+        assert_eq!(line.chars().count(), 3);
+        assert_eq!(line.chars().last(), Some('█'));
     }
 
     #[test]
