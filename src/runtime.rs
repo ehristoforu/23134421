@@ -374,7 +374,7 @@ pub fn sanitize_name(input: &str) -> String {
     }
 }
 
-fn control_path(cfg: &Config) -> PathBuf {
+fn control_path(_cfg: &Config) -> PathBuf {
     Config::state_dir().join("control.json")
 }
 
@@ -388,7 +388,7 @@ fn modes_path(cfg: &Config) -> PathBuf {
     Config::state_dir().join("modes.json")
 }
 
-fn events_path(cfg: &Config) -> PathBuf {
+fn events_path(_cfg: &Config) -> PathBuf {
     Config::state_dir().join("events.jsonl")
 }
 

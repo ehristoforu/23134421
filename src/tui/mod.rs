@@ -9,6 +9,7 @@ use crate::config::Config;
 use crate::history::FrozenStore;
 use crate::model::{ProcInfo, Snapshot};
 use crate::runtime::{self, Event as RuntimeEvent, ModeDef, RuntimeState};
+use crate::sys;
 use anyhow::Result;
 use crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
