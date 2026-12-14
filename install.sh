@@ -10,6 +10,14 @@ if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
     exit 1
 fi
 
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl disable --now ramster.service >/dev/null 2>&1 || true
+fi
+rm -f /etc/systemd/system/ramster.service
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+fi
+
 case "$(uname -m)" in
     x86_64 | amd64)
         ARCH="x86_64"
@@ -108,7 +116,7 @@ cat > /etc/xdg/autostart/ramster-tray.desktop <<EOF
 Type=Application
 Name=ramster tray
 Comment=RAM guard tray icon
-Exec=${BIN_PATH} on --mode manual
+Exec=${BIN_PATH} __daemon
 Icon=ramster
 Terminal=false
 NoDisplay=true
@@ -120,9 +128,9 @@ if [[ ! -f /etc/ramster/config.toml ]]; then
     ramster config init --system || true
 fi
 
-ramster service install --system
 ramster status || true
 
 echo
-echo "ramster ${VERSION} installed. Auto mode is managed by ramster.service."
-echo "Check status: ramster service status --system"
+echo "ramster ${VERSION} installed. The tray guard starts automatically in the graphical session."
+echo "Open the dashboard with: ramster"
+echo "Optional headless system service: sudo ramster service install --system"

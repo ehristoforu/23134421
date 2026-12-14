@@ -103,7 +103,7 @@ jobs:
           Type=Application
           Name=ramster tray
           Comment=RAM guard tray icon
-          Exec=ramster on --mode manual
+          Exec=ramster __daemon
           Icon=ramster
           Terminal=false
           NoDisplay=true

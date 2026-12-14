@@ -63,14 +63,10 @@ if (-not (Test-Path (Join-Path $env:ProgramData "ramster\config.toml"))) {
     & $exe config init --system
 }
 
-& $exe service install
-& $exe service start
-Start-Sleep -Seconds 2
-
 $runKey = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Run"
-$trayCommand = '"{0}" on --mode manual' -f $exe
+$trayCommand = '"{0}" __daemon' -f $exe
 Set-ItemProperty -Path $runKey -Name "ramster-tray" -Value $trayCommand
-Start-Process -FilePath $exe -ArgumentList "on --mode manual" -WindowStyle Hidden
+Start-Process -FilePath $exe -ArgumentList "__daemon" -WindowStyle Hidden
 
 try {
     $startMenu = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\ramster.lnk"

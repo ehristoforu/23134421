@@ -68,14 +68,16 @@ sudo ramster status
 sudo ramster top --limit 15
 ```
 
-Для автозапуска:
+Установщики добавляют фоновый демон в автозапуск графической сессии. Режим сохраняется между запусками: если включить `ramster on --mode auto`, после следующего входа демон продолжит работать в auto.
+
+Для headless-сервера без графической сессии доступен отдельный системный сервис:
 
 ```bash
 sudo ramster service install --system
 sudo ramster service status --system
 ```
 
-На Windows запускайте из терминала Administrator. Команды, меняющие память или процессы, по умолчанию требуют root/Administrator.
+Не запускайте системный сервис и пользовательский фоновый демон одновременно. На Windows запускайте админские команды из терминала Administrator. Команды, меняющие память или процессы, по умолчанию требуют root/Administrator.
 
 ## Команды
 
@@ -251,7 +253,7 @@ ramster off
 
 Авто-анализатор учитывает общий объём RAM, свободную память, PSI, commit charge, swap/zram, крупнейшие процессы и их OOM-вес. Итоговый score 0–100 и рекомендации пишутся в общий runtime, поэтому трей, TUI и `on/off` синхронизированы.
 
-Установщики добавляют фоновый режим в автозапуск графической сессии: `/etc/xdg/autostart/ramster-tray.desktop` на Linux и ключ `HKLM\Software\Microsoft\Windows\CurrentVersion\Run` на Windows. Автозапуск использует `on --mode manual`, чтобы не включать агрессивные действия без явного решения.
+Установщики добавляют фоновый режим в автозапуск графической сессии: `/etc/xdg/autostart/ramster-tray.desktop` на Linux и ключ `HKLM\Software\Microsoft\Windows\CurrentVersion\Run` на Windows. Автозапуск поднимает `__daemon` с последним сохранённым режимом и сразу показывает иконку в трее.
 
 ### Protect и bloat
 
