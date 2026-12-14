@@ -110,19 +110,19 @@ fn draw_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
     } else {
         let hints = match app.page {
             Page::Dashboard => {
-                "up/down select  enter run  t trim  c clean  a thaw all  e compression  q quit"
+                "up/down select  enter run  t trim  c clean  a thaw all  e compression  q close"
             }
             Page::Processes => {
-                "up/down select  f freeze  t thaw  x kill  a thaw all  s sort  r refresh  q quit"
+                "up/down select  f freeze  t thaw  x kill  a thaw all  s sort  r refresh  q close"
             }
             Page::Modes => {
-                "up/down select  enter activate  n new custom  d delete  o off  r refresh  q quit"
+                "up/down select  enter activate  n new custom  d delete  o off  r refresh  q close"
             }
-            Page::Logs => "up/down scroll  pgup/pgdn page  g/G ends  l reload  r refresh  q quit",
+            Page::Logs => "up/down scroll  pgup/pgdn page  g/G ends  l reload  r refresh  q close",
             Page::Settings => {
-                "up/down select  left/right adjust  enter toggle  s save  l reload  q quit"
+                "up/down select  left/right adjust  enter toggle  s save  l reload  q close"
             }
-            Page::Help => "1-6 pages  tab next  r refresh  q quit",
+            Page::Help => "1-6 pages  tab next  r refresh  q close",
         };
         (format!(" {hints}"), MUTED)
     };
@@ -633,7 +633,7 @@ fn draw_help(frame: &mut Frame<'_>, app: &App, area: Rect) {
         help_line("arrow keys", "move selection"),
         help_line("Enter", "run selected action"),
         help_line("r / F5", "refresh snapshot"),
-        help_line("q / Ctrl+C", "quit"),
+        help_line("q / Ctrl+C", "close TUI; background guard keeps running"),
         Line::from(""),
         Line::from(Span::styled(
             " PROCESSES",

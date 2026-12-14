@@ -174,7 +174,7 @@ pub const DASHBOARD_ITEMS: [(DashboardItem, &str); 8] = [
     (DashboardItem::Compression, "Toggle compression"),
     (DashboardItem::Processes, "Open processes"),
     (DashboardItem::Settings, "Open settings"),
-    (DashboardItem::Quit, "Quit ramster"),
+    (DashboardItem::Quit, "Close dashboard (tray stays)"),
 ];
 
 struct Confirm {
