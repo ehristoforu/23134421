@@ -51,7 +51,7 @@ windows-sys = { version = "0.61", features = [
   "Win32_System_Console",
 ] }
 windows-service = "0.8.1"
-tray-icon = { version = "0.27", default-features = false, features = ["muda-common-controls-v6"] }
+tray-icon = { version = "0.27", default-features = false }
 
 [target.'cfg(windows)'.build-dependencies]
 winres = "0.1"
