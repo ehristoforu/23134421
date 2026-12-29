@@ -38,20 +38,24 @@ $installDir = Join-Path $env:ProgramFiles "ramster"
 $exe = Join-Path $installDir "ramster.exe"
 New-Item -ItemType Directory -Force $installDir | Out-Null
 
+Get-Process -Name "ramster" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 $service = Get-Service -Name "ramster" -ErrorAction SilentlyContinue
 if ($service) {
     if ($service.Status -ne "Stopped") {
         Stop-Service -Name "ramster" -Force -ErrorAction SilentlyContinue
     }
-    if (Test-Path $exe) {
-        & $exe service uninstall | Out-Null
-    }
+    & sc.exe delete ramster | Out-Null
+    Start-Sleep -Milliseconds 500
 }
 
-$temp = Join-Path $env:TEMP "ramster-install.exe"
+$download = Join-Path $installDir "ramster.download.exe"
+if (Test-Path -LiteralPath $download) {
+    Remove-Item -LiteralPath $download -Force
+}
 Write-Host "Downloading ramster $($release.tag_name)"
-Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $temp -UseBasicParsing
-Move-Item -Force $temp $exe
+Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $download -UseBasicParsing
+Copy-Item -LiteralPath $download -Destination $exe -Force
+Remove-Item -LiteralPath $download -Force
 
 $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
 if ($machinePath -notlike "*$installDir*") {
@@ -82,5 +86,4 @@ try {
 
 Write-Host ""
 Write-Host "ramster $($release.tag_name) installed to $installDir"
-Get-Service -Name "ramster" | Format-Table -AutoSize
-Write-Host "Run: ramster status"
+Write-Host "Run: ramster"
